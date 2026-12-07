@@ -57,7 +57,7 @@ async function verify(run = runNpm, staticOnly = false) {
     })(),
     run(['run', 'docs:build']),
     (async () => {
-      await run(['audit', '--audit-level=moderate']);
+      await run(['run', 'audit:root']);
       await run(['--prefix', 'docs', 'audit', '--audit-level=moderate']);
     })(),
   ]);

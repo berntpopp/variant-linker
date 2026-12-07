@@ -28,7 +28,8 @@
     "test:package": "node scripts/package-smoke.cjs",
     "test:focus": "mocha --no-config --require ./test/support/offline-setup.cjs --timeout 10000",
     "typecheck:watch": "tsc --noEmit --watch",
-    "verify:static": "node scripts/verify.cjs --static"
+    "verify:static": "node scripts/verify.cjs --static",
+    "audit:root": "node scripts/audit.cjs"
   },
   "keywords": [
     "variant",
@@ -115,6 +116,10 @@
     "qs": "^6.16.0",
     "sockjs": {
       "uuid": "^11.1.1"
-    }
+    },
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8",
+    "tar": "^8.0.2",
+    "websocket-driver": "^0.8.3"
   }
 }
