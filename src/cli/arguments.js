@@ -3,8 +3,11 @@ const yargs = require('yargs');
 const packageJson = require('../../package.json');
 /** @param {string[]} rawArgs @returns {import('../analysisTypes').CliParams} */
 function parseArguments(rawArgs) {
+  // yargs 18 removed the module-level singleton, so the no-parameter guard below reaches
+  // showHelp through this binding rather than through the imported factory.
+  const cli = yargs(rawArgs); // Use process.argv.slice(2) for better compatibility
   return /** @type {import('../analysisTypes').CliParams} */ (
-    yargs(rawArgs) // Use process.argv.slice(2) for better compatibility
+    cli
       .option('config', { alias: 'c', description: 'Path to configuration file', type: 'string' })
       .option('api-base-url', { description: 'Explicit Ensembl REST mirror URL', type: 'string' })
       .option('api-timeout', {
@@ -204,7 +207,7 @@ function parseArguments(rawArgs) {
         );
 
         if (process.argv.length <= 2 && !hasOtherFlags) {
-          yargs.showHelp();
+          cli.showHelp();
           return false;
         }
         return true;
