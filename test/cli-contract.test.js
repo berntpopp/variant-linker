@@ -119,6 +119,26 @@ describe('CLI stream contracts', function () {
     }
   });
 
+  it('refuses to stream onto its own input through any name of the file', () => {
+    const input = path.join(directory, 'input.vcf');
+    const content =
+      '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tC\t.\t.\t.\n';
+    fs.writeFileSync(input, content);
+    const symlink = path.join(directory, 'symlink.vcf');
+    const hardlink = path.join(directory, 'hardlink.vcf');
+    fs.symlinkSync(input, symlink);
+    fs.linkSync(input, hardlink);
+    for (const save of [input, symlink, hardlink]) {
+      const result = runCli(
+        ['--stream', '--vcf-input', input, '--output', 'VCF', '--save', save],
+        ''
+      );
+      expect(result.status).not.to.equal(0);
+      expect(result.stderr).to.include('same file');
+      expect(fs.readFileSync(input, 'utf8')).to.equal(content);
+    }
+  });
+
   it('emits exactly one compact JSON document per stdin chunk', () => {
     const result = runCli(['--output', 'JSON', '--chunk-size', '1'], '1-100-A-C\n1-200-A-C\n');
     expect(result.status, result.stderr).to.equal(0);

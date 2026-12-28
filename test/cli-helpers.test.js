@@ -42,6 +42,9 @@ describe('CLI validation and output backpressure', () => {
     ['fractional chunk', { chunkSize: 1.5 }, /positive integer/],
     ['proxy auth without host', { proxyAuth: 'name:password' }, /requires --proxy/],
     ['stdin save', { isStreaming: true, save: 'file' }, /cannot be used with stdin/],
+    ['malformed filter', { filter: '{bad' }, /Invalid filter JSON/],
+    ['save into a missing directory', { save: 'no-such-dir/out.json' }, /directory does not exist/],
+    ['output file in a missing directory', { outputFile: 'no-such-dir/x' }, /does not exist/],
     ['unknown assembly', { assembly: 'b37' }, /Unknown assembly/],
     ['liftover HGVS', { variant: 'rs123', assembly: 'hg19tohg38' }, /coordinate-based/],
   ]) {

@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const defaults = require('../../config/cliDefaults.json');
 const { parseProxyConfig, resolveRequestOptions } = require('../apiHelper');
 const debug = require('debug')('variant-linker:main');
@@ -109,6 +110,19 @@ function validateParams(params) {
 
   if (params.debug && (typeof params.debug !== 'number' || params.debug < 1 || params.debug > 3)) {
     throw new Error('Debug level must be a number between 1 and 3');
+  }
+
+  if (params.filter) {
+    try {
+      JSON.parse(params.filter);
+    } catch (error) {
+      throw new Error(`Invalid filter JSON string: ${String(error)}`, { cause: error });
+    }
+  }
+
+  const savePath = params.save || params.outputFile;
+  if (savePath && !fs.statSync(path.dirname(savePath), { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Cannot save to ${savePath}: its directory does not exist`);
   }
 
   if (params.assembly !== 'hg19tohg38') resolveRequestOptions({ assembly: params.assembly });
