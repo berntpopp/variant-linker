@@ -318,7 +318,7 @@ describe('dataExtractor', () => {
       'PolyPhen',
     ];
 
-    it('should extract CSQ fields from the most severe consequence', () => {
+    it('should take every CSQ field from its own transcript', () => {
       const result = formatVcfCsqString(mockAnnotationForCsqTest, csqFormatFields, 'G');
 
       // Split by comma to get individual consequence strings
@@ -329,6 +329,8 @@ describe('dataExtractor', () => {
       const firstCsqFields = csqStrings[0].split('|').map(decodeURIComponent);
       expect(firstCsqFields[0]).to.equal('MODIFIER'); // IMPACT from first transcript
       expect(firstCsqFields[1]).to.equal('WRONG_GENE'); // SYMBOL from first transcript
+      // The intron transcript has no protein-level values: HGVSp to PolyPhen stay empty
+      expect(firstCsqFields.slice(7)).to.deep.equal(['', '', '', '', '', '']);
 
       // Parse the second consequence string (should be from most severe transcript)
       const secondCsqFields = csqStrings[1].split('|').map(decodeURIComponent);
@@ -347,7 +349,7 @@ describe('dataExtractor', () => {
       expect(secondCsqFields[12]).to.equal('probably_damaging'); // PolyPhen from most severe
     });
 
-    it('should fall back to first available data if most severe consequence not found', () => {
+    it('should use each transcript when most severe consequence is not found', () => {
       const mockWithUnknownSevere = {
         ...mockAnnotationForCsqTest,
         most_severe_consequence: 'unknown_consequence', // Not in any consequence_terms
@@ -358,8 +360,8 @@ describe('dataExtractor', () => {
 
       // Parse the first consequence string
       const firstCsqFields = csqStrings[0].split('|').map(decodeURIComponent);
-      expect(firstCsqFields[0]).to.equal('MODIFIER'); // Falls back to first transcript's impact
-      expect(firstCsqFields[1]).to.equal('WRONG_GENE'); // Falls back to first transcript with gene_symbol
+      expect(firstCsqFields[0]).to.equal('MODIFIER'); // First transcript's impact
+      expect(firstCsqFields[1]).to.equal('WRONG_GENE'); // First transcript's gene_symbol
 
       // Parse the second consequence string
       const secondCsqFields = csqStrings[1].split('|').map(decodeURIComponent);
@@ -367,13 +369,13 @@ describe('dataExtractor', () => {
       expect(secondCsqFields[1]).to.equal('CORRECT_GENE'); // Second transcript's gene_symbol
     });
 
-    it('should handle missing fields in most severe consequence', () => {
+    it('should leave fields empty when the transcript has no value', () => {
       const mockWithMissingFields = {
         most_severe_consequence: 'missense_variant',
         transcript_consequences: [
           {
             impact: 'MODIFIER',
-            gene_symbol: 'FALLBACK_GENE',
+            gene_symbol: 'OTHER_GENE',
             consequence_terms: ['intron_variant'],
             sift_prediction: 'tolerated',
           },
@@ -392,14 +394,14 @@ describe('dataExtractor', () => {
       // Parse the first consequence string
       const firstCsqFields = csqStrings[0].split('|').map(decodeURIComponent);
       expect(firstCsqFields[0]).to.equal('MODIFIER'); // First transcript's impact
-      expect(firstCsqFields[1]).to.equal('FALLBACK_GENE'); // First transcript's gene_symbol
+      expect(firstCsqFields[1]).to.equal('OTHER_GENE'); // First transcript's gene_symbol
       expect(firstCsqFields[2]).to.equal('tolerated'); // First transcript's SIFT
 
       // Parse the second consequence string (most severe consequence)
       const secondCsqFields = csqStrings[1].split('|').map(decodeURIComponent);
       expect(secondCsqFields[0]).to.equal('MODERATE'); // Most severe's impact (available)
-      expect(secondCsqFields[1]).to.equal('FALLBACK_GENE'); // Should fallback to first available gene_symbol across all transcripts
-      expect(secondCsqFields[2]).to.equal('tolerated'); // Should fallback to first available SIFT across all transcripts
+      expect(secondCsqFields[1]).to.equal(''); // Not the other transcript's gene_symbol
+      expect(secondCsqFields[2]).to.equal(''); // Not the other transcript's SIFT
     });
 
     it('should handle annotation without transcript consequences', () => {

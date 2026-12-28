@@ -3,6 +3,7 @@
 const fs = require('fs');
 const readline = require('readline');
 const VCF = require('@gmod/vcf').default;
+const { vcfVariantKey } = require('./core/input');
 const { projectGenotype } = require('./inheritance/genotypeUtils');
 
 /** @typedef {ReturnType<InstanceType<typeof VCF>['parseLine']>} ParsedRecord */
@@ -24,7 +25,7 @@ const { projectGenotype } = require('./inheritance/genotypeUtils');
  */
 /**
  * @typedef {object} VcfEntry
- * @property {string} key Canonical annotation identity (not original row identity).
+ * @property {string} key Canonical annotation identity from vcfVariantKey (not original row identity).
  * @property {string} chrom
  * @property {number} pos
  * @property {string} ref
@@ -103,7 +104,7 @@ function parseEntries(parser, line, recordId, samples) {
   return record.ALT.flatMap((alt, index) => {
     if (!alt || alt === '.') return [];
     const altIndex = index + 1;
-    const key = `${record.CHROM}-${record.POS}-${record.REF}-${alt}`;
+    const key = vcfVariantKey(originalRecord, index);
     return [
       {
         key,

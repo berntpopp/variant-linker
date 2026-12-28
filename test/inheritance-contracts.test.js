@@ -5,6 +5,8 @@ const { prioritizePattern } = require('../src/inheritance/patternPrioritizer');
 const { checkSegregation } = require('../src/inheritance/segregationChecker');
 const { isMale, isFemale } = require('../src/inheritance/pedigreeUtils');
 const { analyzeCompoundHeterozygous } = require('../src/inheritance/compoundHetAnalyzer');
+const sinon = require('sinon');
+const { parsePedigreeText } = require('../src/pedReader');
 const { analyzeInheritanceForSample } = require('../src/inheritance/inheritanceAnalyzer');
 
 const roles = { index: 'child', mother: 'mother', father: 'father' };
@@ -158,6 +160,115 @@ describe('Inheritance family contracts', () => {
       analyzeCompoundHeterozygous([{ variantKey: 'absent' }, {}], genotypes, pedigree, 'child'),
       null
     );
+  });
+
+  const paternal = ['0/1', '0/0', '0/1'];
+  const maternal = ['0/1', '0/1', '0/0'];
+  const bothParents = ['0/1', '0/1', '0/1'];
+  const deNovo = ['0/1', '0/0', '0/0'];
+  const motherMissing = ['0/1', './.', '0/1'];
+  for (const [name, variants, partners, confirmed] of [
+    ['two paternal variants in cis', [paternal, paternal], [null, null], []],
+    ['two maternal variants in cis', [maternal, maternal], [null, null], []],
+    ['a trans pair', [paternal, maternal], [[1], [0]], [0, 1]],
+    [
+      'a trans pair beside a cis variant',
+      [paternal, paternal, maternal],
+      [[2], [2], [0, 1]],
+      [0, 1, 2],
+    ],
+    [
+      'cis variants beside an unphased one',
+      [paternal, paternal, bothParents],
+      [[2], [2], [0, 1]],
+      [],
+    ],
+    ['two variants carried by both parents', [bothParents, bothParents], [[1], [0]], []],
+    ['a de novo and an inherited variant', [deNovo, paternal], [[1], [0]], []],
+    ['a missing mother', [motherMissing, paternal], [[1], [0]], []],
+    [
+      'a trans pair beside an unphased variant',
+      [paternal, maternal, motherMissing],
+      [[1], [0], [0, 1]],
+      [0, 1],
+    ],
+  ]) {
+    it(`lists only valid compound partners for ${name}`, () => {
+      const keys = variants.map((_, index) => `1-${index + 1}00-A-C`);
+      const annotations = keys.map((variantKey) => ({ variantKey, gene_symbol: 'GENE' }));
+      const genotypes = new Map(keys.map((key, index) => [key, trio(...variants[index])]));
+      for (const [ped, map] of [
+        [pedigree, null],
+        [null, roles],
+      ]) {
+        const results = analyzeInheritanceForSample(annotations, genotypes, ped, map);
+        keys.forEach((key, index) => {
+          const { compHetDetails, possiblePatterns } = results.get(key);
+          assert.deepEqual(
+            compHetDetails?.partnerVariantKeys ?? null,
+            partners[index]?.map((partner) => keys[partner]) ?? null
+          );
+          assert.equal(Boolean(compHetDetails?.isCandidate), confirmed.includes(index));
+          assert.equal(
+            possiblePatterns.some((pattern) => pattern.startsWith('compound')),
+            partners[index] !== null
+          );
+        });
+      }
+    });
+  }
+
+  describe('pedigrees with several families', () => {
+    const first = 'F1 child father mother 1 2\nF1 father 0 0 1 1\nF1 mother 0 0 2 1\n';
+    const second = 'F2 other 0 0 1 2\n';
+    const key = '1-100-A-C';
+    const analyze = (ped, extra = {}, map = null) =>
+      analyzeInheritanceForSample(
+        [{ variantKey: key }],
+        new Map([[key, new Map([...trio('1/1', '0/1', '0/1'), ...Object.entries(extra)])]]),
+        parsePedigreeText(ped),
+        map
+      ).get(key).prioritizedPattern;
+    let warn;
+    beforeEach(() => {
+      warn = sinon.stub(console, 'warn');
+    });
+    afterEach(() => warn.restore());
+
+    it('analyzes only the index family and warns about other genotyped families', () => {
+      assert.equal(analyze(first + second, { other: '0/0' }), 'autosomal_recessive');
+      assert.equal(warn.callCount, 1);
+      assert.match(warn.firstCall.args[0], /only for family "F1"/);
+      assert.equal(analyze(second + first, { other: '0/0' }, roles), 'autosomal_recessive');
+      assert.equal(
+        analyze(first + second, { other: '0/1' }, { index: 'other' }),
+        'autosomal_dominant'
+      );
+      assert.equal(
+        analyze(first + second, { other: '0/0' }, { index: 'unlisted' }),
+        'autosomal_recessive'
+      );
+    });
+
+    it('chooses a genotyped index and stays silent about families without genotypes', () => {
+      const variants = [key, '1-200-A-C'].map((variantKey) => ({ variantKey, gene_symbol: 'G' }));
+      const genotypes = new Map([
+        [key, trio('0/1', '0/1', '0/0')],
+        ['1-200-A-C', trio('0/1', '0/0', '0/1')],
+      ]);
+      const results = analyzeInheritanceForSample(
+        variants,
+        genotypes,
+        parsePedigreeText(second + first),
+        null
+      );
+      assert.equal(results.get(key).prioritizedPattern, 'compound_heterozygous');
+      assert.equal(warn.callCount, 0);
+    });
+
+    it('rejects a sample ID used by two families', () => {
+      assert.throws(() => parsePedigreeText(`${first}F2 child 0 0 2 1\n`), /"F1" and "F2"/);
+    });
   });
 
   it('accounts for absent genotype keys and can use genotype sample order without pedigree', () => {

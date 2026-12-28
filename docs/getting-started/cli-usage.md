@@ -23,6 +23,7 @@ cat variants.txt | variant-linker --output TSV --chunk-size 100
 Supported inputs include rsIDs, HGVS, VCF-style coordinates, and CNVs expressed
 as `chrom:start-end:DEL`, `DUP` or `CNV`. Use `--vcf-input` for a complete VCF
 with headers and sample genotypes. Variant text files contain one input per line.
+A multi-allelic rsID such as `rs6025` returns every allele, also with `--variant`.
 
 ## All options
 

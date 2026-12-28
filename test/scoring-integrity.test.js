@@ -1,11 +1,13 @@
 'use strict';
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const sinon = require('sinon');
 const { getValueByPath } = require('../src/utils/pathUtils');
 const nock = require('nock');
 const { analyzeVariant } = require('../src/variantLinkerCore');
 const { clearCache } = require('../src/cache');
-const { applyScoring, parseScoringConfig } = require('../src/scoring');
+const { applyScoring, parseScoringConfig, readScoringConfigFromFiles } = require('../src/scoring');
+const { filterAndFormatResults } = require('../src/variantLinkerProcessor');
 
 describe('Scoring and path integrity', () => {
   it('produces the same scores when detailed debug diagnostics are enabled', () => {
@@ -191,5 +193,66 @@ describe('Scoring and path integrity', () => {
     assert.equal(applyScoring([annotation], config)[0].score, 4);
     assert.equal(annotation.score, 4);
     assert.equal(reads, 0);
+  });
+
+  describe('failed annotations', () => {
+    const scoringConfig = readScoringConfigFromFiles(
+      path.join(__dirname, '../scoring/nephro_variant_score')
+    );
+    const failed = (input) => ({
+      input,
+      originalInput: input,
+      variantKey: input,
+      error: 'No annotation returned for this input',
+      transcript_consequences: [],
+    });
+    const intergenic = () => ({
+      input: '5 1 . A G . . .',
+      originalInput: '5-1-A-G',
+      variantKey: '5-1-A-G',
+      most_severe_consequence: 'intergenic_variant',
+      intergenic_consequences: [{ impact: 'MODIFIER', consequence_terms: ['intergenic_variant'] }],
+    });
+    const scored = () =>
+      applyScoring([failed('a'), failed('b'), failed('c'), intergenic()], scoringConfig);
+    const format = (output, filter = null) =>
+      filterAndFormatResults({ annotationData: scored(), meta: {} }, filter, output);
+
+    it('leaves failed annotations unscored and still scores real intergenic results', () => {
+      const [first, , , real] = scored();
+      assert.deepEqual(first, failed('a'));
+      assert.equal(typeof real.nephro_variant_score, 'number');
+      assert.equal('nephro_variant_score' in JSON.parse(format('JSON')).annotationData[0], false);
+    });
+
+    for (const [output, delimiter] of [
+      ['CSV', ','],
+      ['TSV', '\t'],
+    ]) {
+      it(`keeps the ${output} score column when the first records failed`, () => {
+        const [header, ...rows] = format(output)
+          .split('\n')
+          .map((line) => line.split(delimiter));
+        const column = header.indexOf('NephroVariantScore');
+        assert.notEqual(column, -1);
+        assert.deepEqual(
+          rows.map((row) => row[column] !== ''),
+          [false, false, false, true]
+        );
+      });
+    }
+
+    afterEach(() => sinon.restore());
+
+    it('does not match failed annotations in numeric score filters', () => {
+      sinon.stub(console, 'warn');
+      for (const criteria of [{ lt: 2 }, { gte: 0 }]) {
+        const { annotationData } = JSON.parse(format('JSON', { nephro_variant_score: criteria }));
+        assert.deepEqual(
+          annotationData.map((annotation) => annotation.variantKey),
+          ['5-1-A-G']
+        );
+      }
+    });
   });
 });

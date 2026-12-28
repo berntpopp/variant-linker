@@ -12,6 +12,8 @@ function detectInputFormat(variant) {
   if (!variant) throw new Error('No variant provided.');
   const cleaned = variant.trim().replace(/^chr/i, '');
   if (/^[0-9XYM]+:\d+-\d+:(DEL|DUP|CNV|CUSTOM|INS|INV)$/i.test(cleaned)) return 'CNV';
+  // SPDI (accession:position:deleted:inserted) counts from 0, so the recoder must resolve it.
+  if (/^[A-Z]{2}_\d+\.\d+:\d+:/i.test(cleaned)) return 'HGVS';
   return parseVcfVariant(cleaned) ? 'VCF' : 'HGVS';
 }
 /** @param {string} variant */
@@ -59,6 +61,55 @@ function formatCoordinateVariant(variant) {
   };
 }
 
+/** Symbolic alleles that VEP annotates over a span; group 1 is the VCF structural variant type. */
+const SPANNED_ALT = /^<(DEL|DUP|INV|INS|CNV|CN\d+)(?::[^>]+)?>$/;
+
+/** Build the annotation key of one VCF ALT: CHROM-POS-REF-ALT. Structural variants append -END,
+ * and insertions of known length also -SVLEN, because ALT alone does not identify them.
+ * @param {{CHROM: string, POS: number, REF: string, ALT?: string[], INFO?: Record<string, unknown>}} record
+ * @param {number} index Zero-based ALT position. @returns {string}
+ */
+function vcfVariantKey({ CHROM, POS, REF, ALT = [], INFO = {} }, index) {
+  const key = `${CHROM}-${POS}-${REF}-${ALT[index]}`;
+  const type = SPANNED_ALT.exec(ALT[index])?.[1];
+  if (!type) return key;
+  const lengths = [INFO.SVLEN].flat();
+  // SVLEN has one value per ALT; its sign depends on the VCF version.
+  const length = lengths.length === ALT.length ? Math.abs(Number(lengths[index])) : NaN;
+  // An insertion lies between POS and POS+1 whatever its length.
+  if (type === 'INS') return `${key}-${POS}${length > 0 ? `-${length}` : ''}`;
+  const ends = [Number([INFO.END].flat()[0]), POS + length].filter(
+    (end) => Number.isSafeInteger(end) && end > POS
+  );
+  if (!ends.length) return key;
+  // With several ALTs, END describes the longest one, so a shorter SVLEN is more specific.
+  return `${key}-${ALT.length > 1 ? Math.min(...ends) : ends[0]}`;
+}
+
+/** Format a key from vcfVariantKey as VEP region input.
+ * @param {string} key @returns {string}
+ */
+function formatVcfKey(key) {
+  // Contig names and breakend ALTs may contain hyphens, so anchor on POS and REF.
+  const parts = key.split('-');
+  const at = parts.findIndex(
+    (part, index) => index > 0 && /^\d+$/.test(part) && /^[A-Z]+$/i.test(parts[index + 1])
+  );
+  const allele = parts.slice(at + 2).join('-');
+  if (at < 1 || !allele) throw new Error(`Invalid VCF variant key "${key}"`);
+  const chrom = parts.slice(0, at).join('-');
+  const [pos, ref] = parts.slice(at);
+  const [, alt, end] = /^(<[^>]+>)(?:-(\d+)(?:-\d+)?)?$/.exec(allele) || [allele, allele];
+  const type = SPANNED_ALT.exec(alt)?.[1];
+  if (!type) return `${chrom} ${pos} . ${ref} ${alt} . . .`;
+  if (!end)
+    throw new Error(
+      `Structural variant ${alt} at ${chrom}:${pos} needs INFO END or SVLEN with an end after POS`
+    );
+  // SVLEN is not sent: VEP REST would stretch an insertion over that many reference bases.
+  return `${chrom} ${pos} . ${ref} ${alt} . . SVTYPE=${type.replace(/^CN\d+$/, 'CNV')};END=${end}`;
+}
+
 /** Extract every explicit small variant allele from a verified recoder result.
  * @param {unknown} result @param {string} variant @returns {RecodedVariant[]}
  */
@@ -101,7 +152,12 @@ function recodedVariants(result, variant) {
     throw new Error(
       `No valid VCF string found in Variant Recoder response for variant "${variant}"`
     );
-  return variants;
+  // The recoder repeats an allele on its LRG sequence; keep that only without a genomic one.
+  const genomic = variants.filter(({ standardKey }) => !standardKey.startsWith('LRG_'));
+  // Ensembl returns the alleles of an rsID in random order.
+  return (genomic.length ? genomic : variants).sort((a, b) =>
+    a.standardKey < b.standardKey ? -1 : 1
+  );
 }
 /** @param {unknown} variantData @param {string} variant */
 async function processVariantRecoderResponse(variantData, variant) {
@@ -116,6 +172,8 @@ module.exports = {
   stripTranscriptVersion,
   processVariantRecoderResponse,
   formatCoordinateVariant,
+  vcfVariantKey,
+  formatVcfKey,
   recodedVariants,
   isRecord,
   errorMessage,

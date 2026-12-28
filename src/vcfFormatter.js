@@ -37,9 +37,9 @@ function _prepareVcfHeader(originalHeaderLines, vlCsqFormatFields) {
     finalVcfHeaderLines.unshift('##fileformat=VCFv4.2');
   }
 
-  // The definition must describe the values written below, so replace any carried in from the input.
+  // The definitions must describe the values written below, so replace any carried in from the input.
   finalVcfHeaderLines = finalVcfHeaderLines.filter(
-    (line) => !/^##INFO=<(?:.*,)?ID=VL_CSQ[,>]/.test(line)
+    (line) => !/^##INFO=<(?:.*,)?ID=(?:VL_CSQ|VL_DED_INH|VL_COMPHET)[,>]/.test(line)
   );
   const infoFieldDescBase = '##INFO=<ID=VL_CSQ,Number=.,Type=String,Description=';
   const infoFieldDescDesc = '"VariantLinker Consequence Annotation using VEP/Custom. ';
@@ -55,38 +55,13 @@ function _prepareVcfHeader(originalHeaderLines, vlCsqFormatFields) {
     finalVcfHeaderLines.push('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO'); // Add #CHROM line if missing
   }
 
-  // Add headers for inheritance pattern fields
-  const dedInhHeader =
-    '##INFO=<ID=VL_DED_INH,Number=1,Type=String,Description="Deduced inheritance pattern (VariantLinker)">';
-  const compHetHeader =
-    '##INFO=<ID=VL_COMPHET,Number=.,Type=String,Description="Compound Het details (partner variant keys and gene)">';
-
-  // Check if headers already exist
-  const hasDedInhHeader = finalVcfHeaderLines.some((line) => line.includes('ID=VL_DED_INH'));
-  const hasCompHetHeader = finalVcfHeaderLines.some((line) => line.includes('ID=VL_COMPHET'));
-
-  // Add headers if not present
-  if (!hasDedInhHeader || !hasCompHetHeader) {
-    const chromLineIdx = finalVcfHeaderLines.findIndex((line) => line.startsWith('#CHROM'));
-    if (chromLineIdx >= 0) {
-      if (!hasDedInhHeader) {
-        finalVcfHeaderLines.splice(chromLineIdx, 0, dedInhHeader);
-        debugOutput('Added missing VL_DED_INH header line.');
-      }
-      if (!hasCompHetHeader) {
-        finalVcfHeaderLines.splice(chromLineIdx, 0, compHetHeader);
-        debugOutput('Added missing VL_COMPHET header line.');
-      }
-    } else {
-      // If #CHROM is missing (shouldn't happen with default header), add at the end before data
-      if (!hasDedInhHeader) {
-        finalVcfHeaderLines.push(dedInhHeader);
-      }
-      if (!hasCompHetHeader) {
-        finalVcfHeaderLines.push(compHetHeader);
-      }
-    }
-  }
+  // One value per ALT allele, so that every allele keeps its own inheritance call
+  finalVcfHeaderLines.splice(
+    finalVcfHeaderLines.findIndex((line) => line.startsWith('#CHROM')),
+    0,
+    '##INFO=<ID=VL_COMPHET,Number=A,Type=String,Description="Compound Het details per ALT allele (partner variant keys and gene)">',
+    '##INFO=<ID=VL_DED_INH,Number=A,Type=String,Description="Deduced inheritance pattern per ALT allele (VariantLinker)">'
+  );
 
   return finalVcfHeaderLines;
 }
@@ -141,10 +116,16 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
               ? Number(entry.originalRecordId.split(':')[1])
               : positionGroups.size,
             alts: new Map(),
+            altAnnotations: [],
           });
         }
-        positionGroups.get(recordId)?.alts.set(entry.alt, {
-          annotations: annotationsByKey.get(key) || [],
+        const { alts, altAnnotations = [] } = positionGroups.get(recordId) || {};
+        const annotations = annotationsByKey.get(key) || [];
+        if (entry.altIndex) altAnnotations[entry.altIndex - 1] = annotations;
+        // One record can hold the same symbolic ALT twice, with different lengths.
+        const sameAlt = alts?.get(entry.alt)?.annotations || [];
+        alts?.set(entry.alt, {
+          annotations: [...new Set([...sameAlt, ...annotations])],
           originalInfo: record.INFO,
           originalQual: record.QUAL,
           originalFilter: record.FILTER,
@@ -257,6 +238,42 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
 }
 
 /**
+ * Formats the inheritance values of one ALT allele; '.' marks an allele without a call.
+ *
+ * @param {import('./dataTypes').Annotation[]|undefined} annotations - Annotations of the allele, if any.
+ * @returns {{pattern: string, compHet: string}} VL_DED_INH and VL_COMPHET values.
+ * @private
+ */
+function _formatInheritance(annotations) {
+  const inheritance = annotations?.find(
+    (annotation) => annotation.deducedInheritancePattern
+  )?.deducedInheritancePattern;
+  const result = { pattern: '.', compHet: '.' };
+  if (!inheritance) return result;
+
+  const isObject = typeof inheritance === 'object';
+  const pattern = isObject ? inheritance.prioritizedPattern : inheritance;
+  if (pattern && !/^(?:unknown|reference)$|^(?:unknown|error)_/.test(pattern)) {
+    result.pattern = _safeInfoValue(pattern);
+  }
+  const details = isObject ? inheritance.compHetDetails : undefined;
+  if ((details?.isCandidate || details?.isPossible) && details.partnerVariantKeys?.length) {
+    const partners = _safeInfoValue(details.partnerVariantKeys.join(','));
+    result.compHet = `${partners}|${_safeInfoValue(details.geneSymbol || '')}`;
+  }
+  return result;
+}
+
+/**
+ * @param {string} value
+ * @returns {string} Value without characters that delimit INFO fields or VL_COMPHET parts.
+ * @private
+ */
+function _safeInfoValue(value) {
+  return String(value).replace(/[;=,\s|]/g, '_');
+}
+
+/**
  * Formats the INFO field for a VCF line using the grouped annotations.
  *
  * @param {import('./dataTypes').VcfGroup} positionGroupData - Object containing data for a position and its ALTs.
@@ -267,9 +284,6 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
 function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
   const allCsqStringsForLine = [];
   let firstAltData = positionGroupData.alts?.values().next().value; // For original INFO
-  let inheritanceInfoFound = false; // Flag to take inheritance only once per line
-  let dedInhPattern = null;
-  let compHetDetails = null;
 
   // *** DEBUG POINT 20: Formatting INFO for Position ***
   debugOutput(
@@ -277,7 +291,7 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
       `PosKey='${positionGroupData.chrom}:${positionGroupData.pos}:${positionGroupData.ref}'`
   );
 
-  // --- Collect CSQ and Inheritance Info ---
+  // --- Collect CSQ ---
   for (const [altAllele, altData] of positionGroupData.alts.entries()) {
     // *** DEBUG POINT 21: Processing ALT within INFO ***
     debugOutput(
@@ -296,46 +310,6 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
         if (csqString) {
           allCsqStringsForLine.push(csqString);
         }
-
-        // *** DEBUG POINT 23: Extracting Inheritance Info ***
-        // Extract Inheritance Info ONCE per VCF line
-        if (!inheritanceInfoFound && annotation.deducedInheritancePattern) {
-          debugOutput(
-            `  -> Found Inheritance data in annotation for Input='${annotation.originalInput || annotation.input}'`
-          );
-          if (typeof annotation.deducedInheritancePattern === 'object') {
-            dedInhPattern = annotation.deducedInheritancePattern.prioritizedPattern;
-            if (annotation.deducedInheritancePattern.compHetDetails) {
-              const details = annotation.deducedInheritancePattern.compHetDetails;
-              // Only add comphet tag if it's a confirmed or possible candidate with partners
-              if (
-                (details.isCandidate || details.isPossible) &&
-                details.partnerVariantKeys &&
-                details.partnerVariantKeys.length > 0
-              ) {
-                compHetDetails = {
-                  partners: details.partnerVariantKeys.join(','),
-                  gene: details.geneSymbol || '', // Ensure gene symbol exists
-                };
-                debugOutput(
-                  `   -> CompHet details found: Partners='${compHetDetails.partners}', Gene='${compHetDetails.gene}'`
-                );
-              } else {
-                debugOutput(
-                  `   -> CompHet details present but not a candidate/possible or no partners.`
-                );
-              }
-            } else {
-              debugOutput(`   -> No CompHet details found in inheritance object.`);
-            }
-          } else {
-            // Backward compatibility or simple string pattern
-            dedInhPattern = annotation.deducedInheritancePattern;
-            debugOutput(`   -> Found simple inheritance pattern string: '${dedInhPattern}'`);
-          }
-          inheritanceInfoFound = true; // Mark as found so we don't repeat for other ALTs/annotations on the same line
-        }
-        // --- End Inheritance Info Extraction ---
       }
     }
   }
@@ -378,35 +352,19 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
   // *** NOTE: If no CSQ strings, the tag is omitted entirely ***
 
   // *** ADD INHERITANCE TAGS ***
-  // Add VL_DED_INH if available and meaningful
-  const ignorablePatterns = [
-    'unknown',
-    'reference',
-    'unknown_not_processed',
-    'error_analysis_failed',
-    // Add other patterns that shouldn't be outputted if necessary
-  ];
-  debugOutput(
-    ` -> Adding VL_DED_INH: ${dedInhPattern && !ignorablePatterns.includes(dedInhPattern) && !dedInhPattern?.startsWith('unknown_') && !dedInhPattern?.startsWith('error_') ? 'Yes (' + dedInhPattern + ')' : 'No'}`
+  // Number=A: one value per ALT, in the order of the ALT column written by _constructVcfLine
+  const altAlleles = positionGroupData.originalLine
+    ? positionGroupData.originalLine.split('\t')[4].split(',')
+    : [...positionGroupData.alts.keys()];
+  const inheritance = altAlleles.map((alt, index) =>
+    _formatInheritance(
+      positionGroupData.altAnnotations?.[index] || positionGroupData.alts.get(alt)?.annotations
+    )
   );
-  if (
-    dedInhPattern &&
-    !ignorablePatterns.includes(dedInhPattern) &&
-    !dedInhPattern.startsWith('unknown_') &&
-    !dedInhPattern.startsWith('error_')
-  ) {
-    // Ensure pattern is safe for VCF INFO field (basic check)
-    const safePattern = String(dedInhPattern).replace(/[;=,\s|]/g, '_'); // Replace problematic characters more broadly
-    infoParts.push(`VL_DED_INH=${safePattern}`);
-  }
-
-  // Add VL_COMPHET if details were extracted
-  debugOutput(` -> Adding VL_COMPHET: ${compHetDetails ? 'Yes' : 'No'}`);
-  if (compHetDetails) {
-    const safePartners = String(compHetDetails.partners).replace(/[;=,\s|]/g, '_');
-    const safeGene = String(compHetDetails.gene).replace(/[;=,\s|]/g, '_');
-    infoParts.push(`VL_COMPHET=${safePartners}|${safeGene}`); // Use pipe separator as per description
-  }
+  const patterns = inheritance.map(({ pattern }) => pattern);
+  const compHets = inheritance.map(({ compHet }) => compHet);
+  if (patterns.some((value) => value !== '.')) infoParts.push(`VL_DED_INH=${patterns.join(',')}`);
+  if (compHets.some((value) => value !== '.')) infoParts.push(`VL_COMPHET=${compHets.join(',')}`);
   // *** END INHERITANCE TAGS ***
 
   const finalInfoString = infoParts.length > 0 ? infoParts.join(';') : '.';
@@ -482,8 +440,6 @@ function _generateDefaultVcfHeader() {
     '##fileformat=VCFv4.2',
     `##fileDate=${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
     '##source=variant-linker',
-    '##INFO=<ID=VL_DED_INH,Number=1,Type=String,Description="Deduced inheritance pattern (VariantLinker)">',
-    '##INFO=<ID=VL_COMPHET,Number=.,Type=String,Description="Compound Het details (partner variant keys and gene)">',
     '##INFO=<ID=VARIANT_LINKER,Number=0,Type=Flag,Description="Variant processed by variant-linker">',
     '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO',
   ];
