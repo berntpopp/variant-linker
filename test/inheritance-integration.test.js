@@ -272,21 +272,21 @@ describe('Inheritance Analysis Integration Tests', function () {
     expect(
       abca4Variant1?.deducedInheritancePattern?.compHetDetails?.partnerVariantKeys
       // *** FIX: Use hyphenated keys in assertion ***
-    ).to.include.members(['1-1002000-C-T', '1-1003000-G-A']);
+    ).to.deep.equal(['1-1002000-C-T', '1-1003000-G-A']);
     expect(abca4Variant1?.deducedInheritancePattern?.compHetDetails?.geneSymbol).to.equal('ABCA4');
 
     expect(abca4Variant2?.deducedInheritancePattern?.compHetDetails?.isCandidate).to.be.true;
     expect(
       abca4Variant2?.deducedInheritancePattern?.compHetDetails?.partnerVariantKeys
       // *** FIX: Use hyphenated keys in assertion ***
-    ).to.include.members(['1-1000000-A-G', '1-1003000-G-A']);
+    ).to.deep.equal(['1-1000000-A-G']);
     expect(abca4Variant2?.deducedInheritancePattern?.compHetDetails?.geneSymbol).to.equal('ABCA4');
 
     expect(abca4Variant3?.deducedInheritancePattern?.compHetDetails?.isCandidate).to.be.true;
     expect(
       abca4Variant3?.deducedInheritancePattern?.compHetDetails?.partnerVariantKeys
       // *** FIX: Use hyphenated keys in assertion ***
-    ).to.include.members(['1-1000000-A-G', '1-1002000-C-T']);
+    ).to.deep.equal(['1-1000000-A-G']);
     expect(abca4Variant3?.deducedInheritancePattern?.compHetDetails?.geneSymbol).to.equal('ABCA4');
   });
 

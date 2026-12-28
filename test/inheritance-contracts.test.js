@@ -160,6 +160,62 @@ describe('Inheritance family contracts', () => {
     );
   });
 
+  const paternal = ['0/1', '0/0', '0/1'];
+  const maternal = ['0/1', '0/1', '0/0'];
+  const bothParents = ['0/1', '0/1', '0/1'];
+  const deNovo = ['0/1', '0/0', '0/0'];
+  const motherMissing = ['0/1', './.', '0/1'];
+  for (const [name, variants, partners, confirmed] of [
+    ['two paternal variants in cis', [paternal, paternal], [null, null], []],
+    ['two maternal variants in cis', [maternal, maternal], [null, null], []],
+    ['a trans pair', [paternal, maternal], [[1], [0]], [0, 1]],
+    [
+      'a trans pair beside a cis variant',
+      [paternal, paternal, maternal],
+      [[2], [2], [0, 1]],
+      [0, 1, 2],
+    ],
+    [
+      'cis variants beside an unphased one',
+      [paternal, paternal, bothParents],
+      [[2], [2], [0, 1]],
+      [],
+    ],
+    ['two variants carried by both parents', [bothParents, bothParents], [[1], [0]], []],
+    ['a de novo and an inherited variant', [deNovo, paternal], [[1], [0]], []],
+    ['a missing mother', [motherMissing, paternal], [[1], [0]], []],
+    [
+      'a trans pair beside an unphased variant',
+      [paternal, maternal, motherMissing],
+      [[1], [0], [0, 1]],
+      [0, 1],
+    ],
+  ]) {
+    it(`lists only valid compound partners for ${name}`, () => {
+      const keys = variants.map((_, index) => `1-${index + 1}00-A-C`);
+      const annotations = keys.map((variantKey) => ({ variantKey, gene_symbol: 'GENE' }));
+      const genotypes = new Map(keys.map((key, index) => [key, trio(...variants[index])]));
+      for (const [ped, map] of [
+        [pedigree, null],
+        [null, roles],
+      ]) {
+        const results = analyzeInheritanceForSample(annotations, genotypes, ped, map);
+        keys.forEach((key, index) => {
+          const { compHetDetails, possiblePatterns } = results.get(key);
+          assert.deepEqual(
+            compHetDetails?.partnerVariantKeys ?? null,
+            partners[index]?.map((partner) => keys[partner]) ?? null
+          );
+          assert.equal(Boolean(compHetDetails?.isCandidate), confirmed.includes(index));
+          assert.equal(
+            possiblePatterns.some((pattern) => pattern.startsWith('compound')),
+            partners[index] !== null
+          );
+        });
+      }
+    });
+  }
+
   it('accounts for absent genotype keys and can use genotype sample order without pedigree', () => {
     assert.equal(analyzeInheritanceForSample([], new Map(), null, null).size, 0);
     const annotations = [

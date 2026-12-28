@@ -346,19 +346,19 @@ Additional checks for de novo calls:
 Compound heterozygous variants are identified by:
 
 1. **Gene-level Analysis**: Group variants by affected gene
-2. **Phase Analysis**: Determine if variants are on different chromosomes
-3. **Parent-of-Origin**: Verify variants inherited from different parents
-4. **Functional Impact**: Both variants must potentially affect gene function
+2. **Parent-of-Origin**: Assign each heterozygous variant of the index to the parent who carries it
+   while the other parent is reference
 
-Algorithm for compound het detection:
+| Origin of the two variants                                     | Result                             |
+| -------------------------------------------------------------- | ---------------------------------- |
+| One paternal, one maternal                                     | `compound_heterozygous`            |
+| Both from the same parent (in cis)                             | no compound heterozygous call      |
+| Either one unknown: both parents carry it, de novo, or no call | `compound_heterozygous_possible`   |
+| No pedigree or `--sample-map`, or parents missing              | `compound_heterozygous_possible_*` |
 
-```
-FOR each gene with multiple Het variants in index:
-  IF variant1 from mother (mother Het, father HomRef) AND
-     variant2 from father (father Het, mother HomRef) AND
-     both variants have functional impact
-  THEN compound_heterozygous = true
-```
+`partnerVariantKeys` lists only variants that can be in trans. A confirmed variant lists the
+variants from the other parent. In a gene with three or more variants, a variant from the same
+parent is therefore never a partner. Phased genotypes (`0|1`) are not used.
 
 ### Multi-Allelic Variant Handling
 

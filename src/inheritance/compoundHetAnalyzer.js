@@ -20,7 +20,7 @@ const { isHet, isVariant, isRef, isMissing } = require('./genotypeUtils'); // is
  * @param {import('../dataTypes').Pedigree|null} pedigreeData - Parsed pedigree data. Required for CompHet.
  * @param {string} indexSampleId - The ID of the index/proband sample.
  * @returns {import('../dataTypes').CompoundHetResult|null} Result of compound heterozygous analysis,
- *   or null if not applicable.
+ *   or null if not applicable, including when all variants come from the same parent.
  *   Result object structure:
  *   {
  *     isCompHet: boolean, // True if confirmed with parental data
@@ -212,31 +212,38 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   );
 
   // --- Determine Final CompHet Status ---
-  // Confirmed CompHet requires at least one variant likely from each parent.
+  // Confirmed CompHet requires at least one variant from each parent.
   if (result.paternalVariantKeys.length > 0 && result.maternalVariantKeys.length > 0) {
     debugDetailed(`  CompHet: Confirmed compound heterozygous in ${geneSymbol}.`);
     result.isCompHet = true;
-    result.isPossible = true; // Confirmed is also possible
     result.pattern = 'compound_heterozygous';
-  } else {
-    // Possible CompHet if index is het for >=2 variants but
-    // parental origin is not clearly biparental.
-    debugDetailed(`  CompHet: Unconfirmed in ${geneSymbol}.`);
-    result.isPossible = true; // Already true by default
-    // Keep default or refine based on ambiguity/cis?
-    result.pattern = 'compound_heterozygous_possible';
-    // Example refinement:
-    // if (result.ambiguousVariantKeys.length > 0) {
-    //   result.pattern = 'compound_heterozygous_possible_ambiguous';
-    // } else if (!result.paternalVariantKeys.length || !result.maternalVariantKeys.length) {
-    //   result.pattern = 'compound_heterozygous_possible_cis';
-    // }
+  } else if (result.ambiguousVariantKeys.length === 0) {
+    debugDetailed(`--- Exiting: ${geneSymbol}, all variants are in cis on one parental allele ---`);
+    return null;
   }
 
   debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
   return result;
 }
 
+/**
+ * Lists the variants that can be in trans with this one: those from the other parent, or, if
+ * there are none, those of unknown origin. Two variants from the same parent are in cis.
+ * @param {import('../dataTypes').CompoundHetResult} result - Gene result.
+ * @param {string} variantKey - One of result.variantKeys.
+ * @returns {string[]} Partner variant keys; all confirmed or all possible.
+ */
+function getPartnerKeys(result, variantKey) {
+  const { paternalVariantKeys, maternalVariantKeys, ambiguousVariantKeys } = result;
+  const isPaternal = paternalVariantKeys.includes(variantKey);
+  if (!isPaternal && !maternalVariantKeys.includes(variantKey)) {
+    return result.variantKeys.filter((key) => key !== variantKey);
+  }
+  const otherParent = isPaternal ? maternalVariantKeys : paternalVariantKeys;
+  return otherParent.length > 0 ? otherParent : ambiguousVariantKeys;
+}
+
 module.exports = {
+  getPartnerKeys,
   analyzeCompoundHeterozygous,
 };

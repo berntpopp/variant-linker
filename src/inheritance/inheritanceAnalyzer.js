@@ -250,7 +250,7 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
         isPossible: compHetResult.isPossible,
         geneSymbol,
         // List partners involved in this specific CompHet finding
-        partnerVariantKeys: compHetResult.variantKeys.filter((k) => k !== variantKey),
+        partnerVariantKeys: compoundHetAnalyzer.getPartnerKeys(compHetResult, variantKey),
         // Include PoO info if available from compHetResult
         likelyPaternalKeys: compHetResult.paternalVariantKeys, // Keep original keys here
         likelyMaternalKeys: compHetResult.maternalVariantKeys,
@@ -496,6 +496,16 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
 
   // Two variants can only be in trans where the index has two homologous chromosomes.
   const indexIsMale = !!pedigreeData && isMale(indexSampleId, pedigreeData);
+  // An explicit trio names the parents, which is all the phasing needs.
+  const { mother, father } = sampleMap || {};
+  const family =
+    !pedigreeData?.size && mother && father
+      ? new Map([
+          [indexSampleId, { motherId: mother, fatherId: father }],
+          [mother, {}],
+          [father, {}],
+        ])
+      : pedigreeData;
   const geneVariantsMap = _groupAnnotationsByGene(
     annotations.filter((annotation) => {
       const type = getChromosomeType(_variantInfo(annotation));
@@ -521,7 +531,7 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
 
       // Only attempt CompHet analysis if pedigree data is available (needed for confirmation)
       // The analyzer handles missing PED internally now, but log remains useful.
-      if (!pedigreeData || pedigreeData.size === 0) {
+      if (!family?.size) {
         debugDetailed(
           `  Proceeding with CompHet analysis for ${geneSymbol}
            without PED data (will yield 'possible_no_pedigree').`
@@ -534,7 +544,7 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
         const compHetResult = compoundHetAnalyzer.analyzeCompoundHeterozygous(
           geneVariants,
           genotypesMap, // Pass the map keyed by CHR-POS-REF-ALT
-          pedigreeData, // Pass PED data, analyzer handles null/missing case
+          family, // PED data or explicit trio, analyzer handles null/missing case
           indexSampleId // Crucial parameter
         );
 
