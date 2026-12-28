@@ -42,6 +42,10 @@ The `VL_CSQ` field contains pipe-delimited annotations similar to VEP's CSQ form
 Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|Existing_variation|SIFT|PolyPhen
 ```
 
+There is one entry per transcript consequence. Each transcript field describes only that
+transcript: a value VEP does not report for it (for example `HGVSp` or `SIFT` for an
+intronic transcript) stays empty.
+
 #### Example VCF Output Header
 
 ```vcf

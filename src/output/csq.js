@@ -2,127 +2,34 @@
 const debug = require('debug')('variant-linker:csq');
 
 /**
- * Helper function for CSQ handlers that prioritizes current consequence but falls back
- * to most severe consequence logic when field is missing.
- * @param {import('../dataTypes').Annotation & {current_consequence?:import('../dataTypes').Transcript}} annotation - The annotation object with current_consequence
- * @param {string} fieldName - The field name to extract from the consequence
- * @returns {*} The field value from current consequence or fallback logic
- */
-function getConsequenceFieldWithFallback(annotation, fieldName) {
-  if (!annotation?.transcript_consequences?.length) {
-    return '';
-  }
-
-  const currentConsequence = annotation.current_consequence;
-
-  // First, try to get the field from the current consequence being processed
-  if (
-    currentConsequence &&
-    currentConsequence[fieldName] !== undefined &&
-    currentConsequence[fieldName] !== null &&
-    currentConsequence[fieldName] !== ''
-  ) {
-    return currentConsequence[fieldName];
-  }
-
-  // If current consequence doesn't have the field, apply most-severe-consequence fallback
-  const mostSevereConsequence = annotation.most_severe_consequence;
-
-  if (mostSevereConsequence) {
-    // Try to find the transcript consequence that matches the most severe consequence
-    const matchingCons = annotation.transcript_consequences.find((c) =>
-      c.consequence_terms?.includes(mostSevereConsequence)
-    );
-
-    if (
-      matchingCons &&
-      matchingCons[fieldName] !== undefined &&
-      matchingCons[fieldName] !== null &&
-      matchingCons[fieldName] !== ''
-    ) {
-      return matchingCons[fieldName];
-    }
-  }
-
-  // Final fallback: find the first consequence that has this field with a non-empty value
-  const fallbackCons = annotation.transcript_consequences.find(
-    (c) => c[fieldName] !== undefined && c[fieldName] !== null && c[fieldName] !== ''
-  );
-
-  return fallbackCons?.[fieldName] || '';
-}
-
-/**
  * Maps VCF CSQ field names (VEP style) to paths within the annotation object
  * or provides special handling logic.
- * This mapping prioritizes extracting data from the transcript consequence that matches
- * the top-level most_severe_consequence field. Falls back to the first available data
- * if a match is not found.
- * Uses getDefaultColumnConfig() as a base where possible.
+ * Values come only from the transcript being formatted; a missing value stays empty, as in VEP.
  */
 /** @type {Record<string,(annotation: import('../dataTypes').Annotation & {current_consequence?:import('../dataTypes').Transcript}, alt: string) => unknown>} */
 const csqFieldMapping = {
   Allele: (ann, alt) => alt || '', // Special case: Use provided ALT
-  Consequence: (ann) => {
-    // Get consequence terms from the current transcript being processed
-    const currentConsequence = ann.current_consequence;
-    if (currentConsequence?.consequence_terms?.length) {
-      return currentConsequence.consequence_terms.join('&');
-    }
-    // Fallback to first transcript consequence if current is not available
-    const cons = ann?.transcript_consequences?.[0];
-    if (cons?.consequence_terms?.length) {
-      return cons.consequence_terms.join('&');
-    }
-    // Final fallback to most_severe_consequence if no transcript consequences
-    return ann?.most_severe_consequence || '';
-  },
-  IMPACT: (ann) => getConsequenceFieldWithFallback(ann, 'impact'),
-  SYMBOL: (ann) => getConsequenceFieldWithFallback(ann, 'gene_symbol'),
-  Gene: (ann) => getConsequenceFieldWithFallback(ann, 'gene_id'),
-  Feature_type: (ann) => getConsequenceFieldWithFallback(ann, 'feature_type'),
-  Feature: (ann) => getConsequenceFieldWithFallback(ann, 'transcript_id'),
-  BIOTYPE: (ann) => getConsequenceFieldWithFallback(ann, 'biotype'),
-  HGVSc: (ann) => getConsequenceFieldWithFallback(ann, 'hgvsc'),
-  HGVSp: (ann) => getConsequenceFieldWithFallback(ann, 'hgvsp'),
+  Consequence: (ann) => ann.current_consequence?.consequence_terms?.join('&'),
+  IMPACT: (ann) => ann.current_consequence?.impact,
+  SYMBOL: (ann) => ann.current_consequence?.gene_symbol,
+  Gene: (ann) => ann.current_consequence?.gene_id,
+  Feature_type: (ann) => ann.current_consequence?.feature_type,
+  Feature: (ann) => ann.current_consequence?.transcript_id,
+  BIOTYPE: (ann) => ann.current_consequence?.biotype,
+  HGVSc: (ann) => ann.current_consequence?.hgvsc,
+  HGVSp: (ann) => ann.current_consequence?.hgvsp,
   Protein_position: (ann) => {
-    if (!ann?.transcript_consequences?.length) return '';
-
-    const currentConsequence = ann.current_consequence;
-
-    // First, try current consequence
-    if (currentConsequence?.protein_start) {
-      const end = currentConsequence.protein_end || currentConsequence.protein_start;
-      return `${currentConsequence.protein_start}-${end}`;
-    }
-
-    // If current consequence doesn't have protein_start, apply most-severe-consequence fallback
-    const mostSevereConsequence = ann.most_severe_consequence;
-    let targetCons = null;
-
-    if (mostSevereConsequence) {
-      targetCons = ann.transcript_consequences.find(
-        (c) => c.consequence_terms?.includes(mostSevereConsequence) && c.protein_start
-      );
-    }
-
-    if (!targetCons) {
-      targetCons = ann.transcript_consequences.find((c) => c.protein_start);
-    }
-
-    if (!targetCons?.protein_start) return '';
-    const end = targetCons.protein_end || targetCons.protein_start;
-    return `${targetCons.protein_start}-${end}`;
+    const { protein_start: start, protein_end: end } = ann.current_consequence || {};
+    return start ? `${start}-${end || start}` : '';
   },
-  Amino_acids: (ann) => getConsequenceFieldWithFallback(ann, 'amino_acids'),
-  Codons: (ann) => getConsequenceFieldWithFallback(ann, 'codons'),
+  Amino_acids: (ann) => ann.current_consequence?.amino_acids,
+  Codons: (ann) => ann.current_consequence?.codons,
   Existing_variation: (ann) =>
     Array.isArray(ann?.existing_variation)
       ? ann.existing_variation.join('&')
       : ann?.existing_variation || '',
-  // SIFT/PolyPhen are now extracted from the most severe consequence when possible
-  SIFT: (ann) => getConsequenceFieldWithFallback(ann, 'sift_prediction'),
-  PolyPhen: (ann) => getConsequenceFieldWithFallback(ann, 'polyphen_prediction'),
+  SIFT: (ann) => ann.current_consequence?.sift_prediction,
+  PolyPhen: (ann) => ann.current_consequence?.polyphen_prediction,
   // Add mappings for other VEP fields if needed
 };
 
@@ -154,8 +61,6 @@ function formatVcfCsqString(annotation, csqFormatFields, altAllele) {
       /** @type {unknown} */
       let value;
       if (typeof handler === 'function') {
-        // Call the handler with the original annotation context so it can make decisions
-        // across all transcripts, but also provide the current consequence being processed
         const contextWithCurrentConsequence = {
           ...annotation,
           current_consequence: consequence,
