@@ -8,6 +8,7 @@ const {
   errorMessage,
 } = require('./input');
 const { alignResponses } = require('./responseMatching');
+const { annotateResolved } = require('./batchVariants');
 /** @param {string} variant
  * @param {import('../analysisTypes').AnalysisParams} params
  * @param {{variantRecoder: typeof import('../variantRecoder'), vepRegionsAnnotation: typeof import('../vepRegionsAnnotation')}} dependencies
@@ -19,8 +20,10 @@ async function processSingleVariant(variant, params, dependencies) {
   let variantData = null;
   /** @type {import('../analysisTypes').TranscriptFallback | undefined} */
   let transcriptVersionFallback;
-  let coordinate;
-  if (inputFormat !== 'HGVS') coordinate = formatCoordinateVariant(variant);
+  /** @type {import('./batchVariants').ResolvedVariant[]} */
+  let resolved;
+  if (inputFormat !== 'HGVS')
+    resolved = [{ ...formatCoordinateVariant(variant), originalInput: variant, inputFormat }];
   else {
     /** @param {string} input */
     const recode = async (input) => {
@@ -31,10 +34,19 @@ async function processSingleVariant(variant, params, dependencies) {
         params.proxyConfig,
         params.requestOptions
       );
-      return recodedVariants(alignResponses(variantData, [input], true)[0], input)[0];
+      const recoderData = alignResponses(variantData, [input], true)[0];
+      const coordinates = recodedVariants(recoderData, input);
+      // The recoder repeats an allele on its LRG sequence; keep that only without a genomic one.
+      const genomic = coordinates.filter(({ standardKey }) => !standardKey.startsWith('LRG_'));
+      return (genomic.length ? genomic : coordinates).map((coordinate) => ({
+        ...coordinate,
+        originalInput: variant,
+        inputFormat,
+        recoderData,
+      }));
     };
     try {
-      coordinate = await recode(variant);
+      resolved = await recode(variant);
     } catch (originalError) {
       if (
         !hasTranscriptVersion(variant) ||
@@ -43,7 +55,7 @@ async function processSingleVariant(variant, params, dependencies) {
         throw originalError;
       const fallbackVariant = stripTranscriptVersion(variant);
       try {
-        coordinate = await recode(fallbackVariant);
+        resolved = await recode(fallbackVariant);
       } catch (fallbackError) {
         throw new Error(
           `Variant Recoder failed for both original variant "${variant}" and fallback variant "${fallbackVariant}". Original error: ${errorMessage(originalError)}. Fallback error: ${errorMessage(fallbackError)}`,
@@ -57,24 +69,7 @@ async function processSingleVariant(variant, params, dependencies) {
       };
     }
   }
-  const response = await dependencies.vepRegionsAnnotation(
-    [coordinate.formattedVariant],
-    params.vepOptions,
-    params.cache,
-    params.proxyConfig,
-    params.requestOptions
-  );
-  const annotationData = alignResponses(response, [coordinate.formattedVariant]).map(
-    (annotation) => ({
-      ...annotation,
-      originalInput: variant,
-      inputFormat,
-      input: coordinate.formattedVariant,
-      variantKey: coordinate.standardKey,
-      vcfString: coordinate.vcfString,
-      vcfInfo: coordinate.vcfInfo,
-    })
-  );
+  const annotationData = await annotateResolved(resolved, params, dependencies);
   return {
     inputFormat,
     variantData,
