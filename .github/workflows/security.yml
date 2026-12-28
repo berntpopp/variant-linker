@@ -22,6 +22,9 @@ jobs:
         with:
           fail-on-severity: moderate
           fail-on-scopes: runtime, development, unknown
+          # promzard, bundled in the npm CLI that only releases use; no fixed version exists.
+          # Remove together with the exception in scripts/audit.cjs.
+          allow-ghsas: GHSA-fc4x-77cm-c82f
           comment-summary-in-pr: never
   dependency-audit:
     runs-on: ubuntu-latest
