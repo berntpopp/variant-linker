@@ -139,6 +139,20 @@ describe('CLI stream contracts', function () {
     }
   });
 
+  it('writes the same pretty JSON to a file and to stdout', () => {
+    const output = path.join(directory, 'result.json');
+    for (const format of ['JSON', 'SCHEMA']) {
+      const args = ['--variants', '1-100-A-C,1-200-A-C', '--output', format];
+      const saved = runCli([...args, '--save', output], '');
+      expect(saved.status, saved.stderr).to.equal(0);
+      const file = fs.readFileSync(output, 'utf8');
+      expect(file).to.equal(JSON.stringify(JSON.parse(file), null, 2));
+      const printed = runCli(args, '').stdout;
+      expect(printed).to.equal(JSON.stringify(JSON.parse(printed), null, 2) + '\n');
+      expect(JSON.parse(printed).annotationData).to.deep.equal(JSON.parse(file).annotationData);
+    }
+  });
+
   it('emits exactly one compact JSON document per stdin chunk', () => {
     const result = runCli(['--output', 'JSON', '--chunk-size', '1'], '1-100-A-C\n1-200-A-C\n');
     expect(result.status, result.stderr).to.equal(0);

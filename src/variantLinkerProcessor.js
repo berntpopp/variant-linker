@@ -267,6 +267,25 @@ function _pickConsequences(annotationData) {
 }
 
 /**
+ * Yield JSON.stringify(results, null, 2) one annotation at a time, because V8 limits
+ * a single string to about 512 MB.
+ * @param {AnalysisResult} results
+ * @returns {Generator<string>}
+ */
+function* jsonPieces(results) {
+  // Strings escape newlines, so this text can only match the top-level key.
+  const key = '\n  "annotationData": [';
+  const [head, tail] = JSON.stringify({ ...results, annotationData: [] }, null, 2).split(key);
+  yield head + key;
+  let separator = '\n    ';
+  for (const annotation of results.annotationData) {
+    yield separator + JSON.stringify(annotation, null, 2).replaceAll('\n', '\n    ');
+    separator = ',\n    ';
+  }
+  yield (results.annotationData.length ? '\n  ' : '') + tail;
+}
+
+/**
  * Filters and formats the results from the variant processing.
  *
  * An optional filter can be provided to transform the results before formatting.
@@ -282,7 +301,8 @@ function _pickConsequences(annotationData) {
  * @param {Filter} filterParam - An optional filter function or filter criteria object.
  * @param {string} format - The desired output format (e.g., 'JSON').
  * @param {import('./analysisTypes').AnalysisParams} [params] - Additional parameters including pickOutput flag.
- * @returns {string|{header:string,data:string}} The serialized result or tabular stream chunk.
+ * @returns {string|{header:string,data:string}|Iterable<string>} The serialized result, tabular
+ *   stream chunk, or with params.jsonPieces the pieces of the JSON text.
  * @throws {Error} If an unsupported format is specified or if filtering fails.
  */
 function filterAndFormatResults(results, filterParam, format, params = {}) {
@@ -401,7 +421,9 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
   let formattedResults;
   switch (format.toUpperCase()) {
     case 'JSON':
-      formattedResults = JSON.stringify(filteredResults, null, 2);
+      formattedResults = params.jsonPieces
+        ? jsonPieces(filteredResults)
+        : JSON.stringify(filteredResults, null, 2);
       break;
     case 'CSV':
     case 'TSV': {
@@ -495,7 +517,9 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
     case 'SCHEMA':
       filteredResults = mapOutputToSchemaOrg(filteredResults);
       validateSchemaOrgOutput(filteredResults);
-      formattedResults = JSON.stringify(filteredResults, null, 2);
+      formattedResults = params.jsonPieces
+        ? jsonPieces(filteredResults)
+        : JSON.stringify(filteredResults, null, 2);
       break;
     default:
       throw new Error(

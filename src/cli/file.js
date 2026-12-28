@@ -76,13 +76,17 @@ async function processFileBased(params) {
     result,
     params.filter ? JSON.parse(params.filter) : null,
     params.output,
-    { ...params, variants: undefined, sampleMap: undefined, isStreaming: false }
+    { ...params, variants: undefined, sampleMap: undefined, isStreaming: false, jsonPieces: true }
   );
-  if (typeof content !== 'string') throw new Error('Expected complete formatted output');
+  if (typeof content === 'object' && 'header' in content)
+    throw new Error('Expected complete formatted output');
   const savePath = params.save || params.outputFile;
   if (savePath) {
     await fs.promises.writeFile(savePath, content);
     console.error('Results saved to ' + savePath);
+  } else if (typeof content !== 'string') {
+    for (const piece of content) await writeOutput(piece);
+    await writeOutput('\n');
   } else {
     await writeOutput(content.endsWith('\n') ? content : content + '\n');
   }
