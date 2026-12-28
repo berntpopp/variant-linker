@@ -42,6 +42,16 @@ The `VL_CSQ` field contains pipe-delimited annotations similar to VEP's CSQ form
 Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|Existing_variation|SIFT|PolyPhen
 ```
 
+#### Inheritance Annotation Format
+
+With inheritance analysis, two more INFO fields are added. Both are `Number=A`: they hold one
+comma-separated value per ALT allele, in the order of the ALT column. `.` marks an allele without a
+call. A field is omitted when no allele has a call.
+
+- `VL_DED_INH`: the prioritized pattern, for example `VL_DED_INH=.,de_novo`
+- `VL_COMPHET`: `partners|gene`, with several partner variant keys joined by `_`, for example
+  `VL_COMPHET=.,1-300-A-C_1-400-A-C|ABCA4`
+
 #### Example VCF Output Header
 
 ```vcf
