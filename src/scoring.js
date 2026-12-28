@@ -434,7 +434,7 @@ function _extractTranscriptVariables(transcript, annotation, variablesConfig) {
  *
  * For each annotation in the annotationData array, annotation-level formulas are applied
  * using a prioritized transcript approach. Transcript-level formulas use individual
- * transcript data for context-specific scoring.
+ * transcript data for context-specific scoring. Failed annotations (with `error`) get no score.
  *
  * @param {import('./dataTypes').Annotation[]} annotationData - The VEP annotation data.
  * @param {import('./analysisTypes').ScoringConfig} scoringConfig
@@ -451,6 +451,9 @@ function applyScoring(annotationData, scoringConfig) {
 
   // Process each annotation.
   annotationData.forEach((annotation) => {
+    // Mapping defaults would turn a failed annotation into a plausible low score.
+    if (annotation.error) return;
+
     // Annotation-level scoring with prioritized transcript approach
     const annotationVariables = _extractAnnotationVariables(annotation, variablesConfig);
 

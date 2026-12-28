@@ -67,10 +67,9 @@ function detectScoringFields(annotationData) {
 
   const scoringFields = new Set();
 
-  // Check first few annotations for scoring fields
-  const samplesToCheck = Math.min(3, annotationData.length);
-  for (let i = 0; i < samplesToCheck; i++) {
-    const annotation = annotationData[i];
+  // Check first few annotations for scoring fields; failed annotations carry no scores
+  const samples = annotationData.filter((annotation) => !annotation?.error).slice(0, 3);
+  for (const annotation of samples) {
     if (annotation && typeof annotation === 'object') {
       Object.keys(annotation).forEach((key) => {
         if (!standardFields.has(key) && !key.startsWith('_')) {
