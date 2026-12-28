@@ -91,9 +91,14 @@ function vcfVariantKey({ CHROM, POS, REF, ALT = [], INFO = {} }, index) {
  */
 function formatVcfKey(key) {
   // Contig names and breakend ALTs may contain hyphens, so anchor on POS and REF.
-  const match = /^(.+)-(\d+)-([^-]+)-(.+)$/.exec(key);
-  if (!match) throw new Error(`Invalid VCF variant key "${key}"`);
-  const [, chrom, pos, ref, allele] = match;
+  const parts = key.split('-');
+  const at = parts.findIndex(
+    (part, index) => index > 0 && /^\d+$/.test(part) && /^[A-Z]+$/i.test(parts[index + 1])
+  );
+  const allele = parts.slice(at + 2).join('-');
+  if (at < 1 || !allele) throw new Error(`Invalid VCF variant key "${key}"`);
+  const chrom = parts.slice(0, at).join('-');
+  const [pos, ref] = parts.slice(at);
   const [, alt, end] = /^(<[^>]+>)(?:-(\d+)(?:-\d+)?)?$/.exec(allele) || [allele, allele];
   const type = SPANNED_ALT.exec(alt)?.[1];
   if (!type) return `${chrom} ${pos} . ${ref} ${alt} . . .`;
