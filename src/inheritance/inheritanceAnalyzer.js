@@ -17,12 +17,27 @@ const patternDeducer = require('./patternDeducer');
 const segregationChecker = require('./segregationChecker');
 const patternPrioritizer = require('./patternPrioritizer');
 const compoundHetAnalyzer = require('./compoundHetAnalyzer');
+const { getChromosomeType, isMale } = require('./pedigreeUtils');
+
+/**
+ * @param {import('../dataTypes').Annotation} annotation - Annotation with a CHR-POS-REF-ALT variantKey.
+ * @returns {{chrom: string, pos: number|string|undefined, assembly: unknown}} Variant position.
+ * @private
+ */
+function _variantInfo(annotation) {
+  const [chrom, pos] = String(annotation.variantKey).split('-');
+  return {
+    chrom: chrom || annotation.seq_region_name || annotation.chr || 'unknown',
+    pos: pos || annotation.start,
+    assembly: annotation.assembly_name,
+  };
+}
 
 /**
  * Determines the index/proband sample ID based on available information.
  * Priority:
  * 1. Explicit sampleMap with 'index' or 'proband'.
- * 2. First affected ('2') sample found in pedigreeData.
+ * 2. First affected ('2') sample found in pedigreeData, preferring samples with genotypes.
  * 3. Fallback to the first sample ID found in the first variant's genotype map.
  *
  * @param {Map<string, Map<string, string>>} genotypesMap - Map of variant keys to genotype maps.
@@ -50,13 +65,11 @@ function _determineIndexSampleId(genotypesMap, pedigreeData, sampleMap) {
   // 2. Check pedigree for affected status '2' if index not found yet
   if (!indexSampleId && pedigreeData && pedigreeData.size > 0) {
     debugDetailed(`  Checking pedigree for affected status '2'...`);
-    for (const [sampleId, sampleData] of pedigreeData.entries()) {
-      if (sampleData.affectedStatus === '2' || sampleData.affectedStatus === 2) {
-        indexSampleId = sampleId;
-        debugDetailed(`  Index ID found from affected status in PED: ${indexSampleId}`);
-        break; // Found the first affected
-      }
-    }
+    const genotyped = genotypesMap.values().next().value;
+    const affected = [...pedigreeData]
+      .filter(([, member]) => Number(member.affectedStatus) === 2)
+      .map(([sampleId]) => sampleId);
+    indexSampleId = affected.find((sampleId) => genotyped?.has(sampleId)) || affected[0] || null;
     if (!indexSampleId) debugDetailed(`  No affected ('2') sample found in PED.`);
   } else if (!indexSampleId) {
     debugDetailed(`  Skipping PED check (no PED data).`);
@@ -77,6 +90,40 @@ function _determineIndexSampleId(genotypesMap, pedigreeData, sampleMap) {
   }
   debugDetailed(`--- Final Index Sample ID: ${indexSampleId} ---`);
   return indexSampleId;
+}
+
+/**
+ * Restricts a pedigree to the family of the index sample, because one result per variant cannot
+ * describe several families. Warns when this leaves out genotyped samples.
+ *
+ * @param {import('../dataTypes').Pedigree} pedigreeData - Parsed pedigree data.
+ * @param {string|null} indexSampleId - Index sample ID.
+ * @param {Map<string, Map<string, string>>} genotypesMap - Map of variant keys to genotype maps.
+ * @returns {import('../dataTypes').Pedigree} Members of the index family.
+ * @private
+ */
+function _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap) {
+  // An index that the pedigree does not list belongs to no family: use the pedigree's own index.
+  const index = pedigreeData.has(indexSampleId || '')
+    ? indexSampleId
+    : _determineIndexSampleId(genotypesMap, pedigreeData, null);
+  if (!index || !pedigreeData.has(index)) return pedigreeData;
+  const familyId = pedigreeData.get(index)?.familyId;
+  const family = new Map([...pedigreeData].filter(([, member]) => member.familyId === familyId));
+  const genotyped = genotypesMap.values().next().value;
+  const omitted = new Set(
+    [...pedigreeData]
+      .filter(([sampleId]) => !family.has(sampleId) && genotyped?.has(sampleId))
+      .map(([, member]) => member.familyId)
+  );
+  if (omitted.size > 0) {
+    console.warn(
+      `Warning: inheritance was analyzed only for family "${familyId}" (index sample "${index}"). ` +
+        `Not analyzed: ${omitted.size} other genotyped family(ies) in the pedigree. ` +
+        'Run each family separately with its own PED file.'
+    );
+  }
+  return family;
 }
 
 /**
@@ -166,7 +213,6 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
         'de_novo',
         'autosomal_recessive',
         'x_linked_recessive',
-        'x_linked_dominant',
         'compound_heterozygous', // Confirmed CompHet itself is strong
       ];
       const weakPatterns = [
@@ -177,6 +223,7 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
         'potential_x_linked',
         'non_mendelian',
         'autosomal_dominant', // Can be overridden by confirmed CompHet
+        'x_linked_dominant', // Same, for two X variants in a female
         // Add other potential initial patterns if needed
         'autosomal_dominant_possible',
         'autosomal_recessive_possible',
@@ -235,7 +282,7 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
         isPossible: compHetResult.isPossible,
         geneSymbol,
         // List partners involved in this specific CompHet finding
-        partnerVariantKeys: compHetResult.variantKeys.filter((k) => k !== variantKey),
+        partnerVariantKeys: compoundHetAnalyzer.getPartnerKeys(compHetResult, variantKey),
         // Include PoO info if available from compHetResult
         likelyPaternalKeys: compHetResult.paternalVariantKeys, // Keep original keys here
         likelyMaternalKeys: compHetResult.maternalVariantKeys,
@@ -337,8 +384,9 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
 
   // Determine the index sample ID (crucial for CompHet analysis)
   const indexSampleId = _determineIndexSampleId(genotypesMap, pedigreeData, sampleMap);
-  // Note: Trio/PED deduction doesn't strictly *need* the index ID identified beforehand,
-  // but CompHet does.
+  if (pedigreeData?.size) {
+    pedigreeData = _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap);
+  }
 
   // --- Pass 1: Initial Pattern Deduction, Segregation, and Prioritization per Variant ---
   debugDetailed(`--- Pass 1: Initial Analysis (${annotations.length} variants) ---`);
@@ -376,16 +424,12 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
 
     try {
       // 1. Deduce Patterns
-      // We need chrom info. Extract from key or annotation if possible.
-      const keyParts = variantKey.split('-'); // Use hyphen now
-      const chrom = keyParts[0] || annotation.seq_region_name || annotation.chr || 'unknown';
-      const variantInfo = { chrom: chrom }; // Use consistent chrom value
       debugDetailed(`  --> Calling patternDeducer.deduceInheritancePatterns for ${variantKey}...`);
       const possiblePatterns = patternDeducer.deduceInheritancePatterns(
         genotypes,
         pedigreeData,
         sampleMap,
-        variantInfo
+        _variantInfo(annotation)
       );
       debugDetailed(`  <-- deduceInheritancePatterns result: ${JSON.stringify(possiblePatterns)}`);
 
@@ -483,7 +527,24 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
     return results; // Return results from Pass 1
   }
 
-  const geneVariantsMap = _groupAnnotationsByGene(annotations);
+  // Two variants can only be in trans where the index has two homologous chromosomes.
+  const indexIsMale = !!pedigreeData && isMale(indexSampleId, pedigreeData);
+  // An explicit trio names the parents, which is all the phasing needs.
+  const { mother, father } = sampleMap || {};
+  const family =
+    !pedigreeData?.size && mother && father
+      ? new Map([
+          [indexSampleId, { motherId: mother, fatherId: father }],
+          [mother, {}],
+          [father, {}],
+        ])
+      : pedigreeData;
+  const geneVariantsMap = _groupAnnotationsByGene(
+    annotations.filter((annotation) => {
+      const type = getChromosomeType(_variantInfo(annotation));
+      return type === 'autosomal' || (type === 'X' && !indexIsMale);
+    })
+  );
 
   if (geneVariantsMap.size === 0) {
     debugDetailed('No gene groups found for compound heterozygous analysis.');
@@ -503,7 +564,7 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
 
       // Only attempt CompHet analysis if pedigree data is available (needed for confirmation)
       // The analyzer handles missing PED internally now, but log remains useful.
-      if (!pedigreeData || pedigreeData.size === 0) {
+      if (!family?.size) {
         debugDetailed(
           `  Proceeding with CompHet analysis for ${geneSymbol}
            without PED data (will yield 'possible_no_pedigree').`
@@ -516,7 +577,7 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
         const compHetResult = compoundHetAnalyzer.analyzeCompoundHeterozygous(
           geneVariants,
           genotypesMap, // Pass the map keyed by CHR-POS-REF-ALT
-          pedigreeData, // Pass PED data, analyzer handles null/missing case
+          family, // PED data or explicit trio, analyzer handles null/missing case
           indexSampleId // Crucial parameter
         );
 

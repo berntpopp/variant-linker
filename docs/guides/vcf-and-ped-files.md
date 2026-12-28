@@ -46,6 +46,16 @@ There is one entry per transcript consequence. Each transcript field describes o
 transcript: a value VEP does not report for it (for example `HGVSp` or `SIFT` for an
 intronic transcript) stays empty.
 
+#### Inheritance Annotation Format
+
+With inheritance analysis, two more INFO fields are added. Both are `Number=A`: they hold one
+comma-separated value per ALT allele, in the order of the ALT column. `.` marks an allele without a
+call. A field is omitted when no allele has a call.
+
+- `VL_DED_INH`: the prioritized pattern, for example `VL_DED_INH=.,de_novo`
+- `VL_COMPHET`: `partners|gene`, with several partner variant keys joined by `_`, for example
+  `VL_COMPHET=.,1-300-A-C_1-400-A-C|ABCA4`
+
 #### Example VCF Output Header
 
 ```vcf
@@ -115,7 +125,12 @@ FAM002 GRANDMOM 0 0 2 0              # Grandmother (unknown status)
 
 - **Flexible Delimiters**: Supports both tabs and spaces as column separators
 - **Comment Support**: Lines starting with '#' are treated as comments
-- **Multiple Families**: Single PED file can contain multiple family structures
+- **Multiple Families**: A PED file can contain several families, but each run analyzes one: the
+  family of the index sample (the first affected sample in the PED file that the VCF contains, or the
+  index of `--sample-map`). A warning on stderr reports other families that have genotypes. Run each
+  family separately with its own PED file.
+- **Unique Sample IDs**: A sample ID used by two families is an error, because VCF samples have no
+  family ID
 - **Relationship Validation**: Automatically validates parent-child relationships
 
 ### PED Usage Examples

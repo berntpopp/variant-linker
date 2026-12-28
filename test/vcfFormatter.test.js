@@ -7,6 +7,7 @@
 
 const { expect } = require('chai');
 const { formatAnnotationsToVcf } = require('../src/vcfFormatter');
+const { parseVcfText } = require('../src/vcfReader');
 const { vlCsqFormat } = require('../src/output/vcfFields');
 // Assuming dataExtractor provides the definition, or mock it here
 // const { defaultColumnConfig } = require('../src/dataExtractor'); // If needed
@@ -327,6 +328,49 @@ describe('vcfFormatter', () => {
         expect(csqValues).to.have.lengthOf(2); // Should have two CSQ entries
         expect(csqValues[0]).to.include('missense_variant');
         expect(csqValues[1]).to.include('synonymous_variant');
+      });
+
+      it('should write inheritance for each ALT in the original ALT order', () => {
+        const parsed = parseVcfText(
+          [
+            '##fileformat=VCFv4.2',
+            '##INFO=<ID=VL_DED_INH,Number=1,Type=String,Description="Old">',
+            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO',
+            '1\t100\t.\tA\tT\t.\t.\t.',
+            '1\t100\t.\tA\tG,C,T\t.\t.\tVL_DED_INH=old',
+            '1\t200\t.\tA\tG,C\t.\t.\tDP=3',
+          ].join('\n')
+        );
+        const compHetDetails = {
+          isCandidate: true,
+          partnerVariantKeys: ['1-300-A-C', '1-400-A-C'],
+          geneSymbol: 'GENE1',
+        };
+        const annotations = [
+          ['1-100-A-T', { prioritizedPattern: 'de_novo', compHetDetails }],
+          ['1-100-A-G', { prioritizedPattern: 'reference' }],
+          ['1-200-A-G', { prioritizedPattern: 'unknown_missing_genotype' }],
+        ].map(([variantKey, deducedInheritancePattern]) => ({
+          variantKey,
+          deducedInheritancePattern,
+        }));
+        const output = formatAnnotationsToVcf(
+          annotations,
+          parsed.vcfRecordMap,
+          parsed.headerLines,
+          []
+        );
+        const info = getDataLines(output).map((line) => extractInfoField(line).split(';'));
+        const compHet = '1-300-A-C_1-400-A-C|GENE1';
+        expect(info[0].slice(-2)).to.deep.equal(['VL_DED_INH=de_novo', `VL_COMPHET=${compHet}`]);
+        expect(info[1].slice(-2)).to.deep.equal([
+          'VL_DED_INH=.,.,de_novo',
+          `VL_COMPHET=.,.,${compHet}`,
+        ]);
+        expect(info[2].join(';')).to.not.match(/VL_DED_INH|VL_COMPHET/);
+        const definitions = output.split('\n').filter((line) => /VL_(DED_INH|COMPHET),/.test(line));
+        expect(definitions).to.have.lengthOf(2);
+        for (const line of definitions) expect(line).to.include('Number=A,Type=String');
       });
 
       it('should preserve order: original INFO, VL_CSQ, VL_DED_INH, VL_COMPHET', () => {

@@ -46,9 +46,9 @@ describe('Inheritance Analysis Integration Tests', function () {
             if (chrom === '1' && pos === 1000000) geneSymbol = 'SCN1A';
             else if (chrom === '2' && pos === 2000000) geneSymbol = 'SCN2A';
             else if (chrom === '3' && pos === 3000000) geneSymbol = 'KMT2A';
-            else if (chrom === 'X' && pos === 100000) geneSymbol = 'MECP2';
-            else if (chrom === 'X' && pos === 200000) geneSymbol = 'PCDH19';
-            else if (chrom === 'X' && pos === 300000) geneSymbol = 'COL4A5';
+            else if (chrom === 'X' && pos === 50100000) geneSymbol = 'MECP2';
+            else if (chrom === 'X' && pos === 50200000) geneSymbol = 'PCDH19';
+            else if (chrom === 'X' && pos === 50300000) geneSymbol = 'COL4A5';
             else if (chrom === '1' && pos === 1002000) geneSymbol = 'ABCA4';
             else if (chrom === '1' && pos === 1003000) geneSymbol = 'BRCA1';
             // ** FIX: Ensure variantKey generated here matches the hyphenated format if used **
@@ -272,21 +272,21 @@ describe('Inheritance Analysis Integration Tests', function () {
     expect(
       abca4Variant1?.deducedInheritancePattern?.compHetDetails?.partnerVariantKeys
       // *** FIX: Use hyphenated keys in assertion ***
-    ).to.include.members(['1-1002000-C-T', '1-1003000-G-A']);
+    ).to.deep.equal(['1-1002000-C-T', '1-1003000-G-A']);
     expect(abca4Variant1?.deducedInheritancePattern?.compHetDetails?.geneSymbol).to.equal('ABCA4');
 
     expect(abca4Variant2?.deducedInheritancePattern?.compHetDetails?.isCandidate).to.be.true;
     expect(
       abca4Variant2?.deducedInheritancePattern?.compHetDetails?.partnerVariantKeys
       // *** FIX: Use hyphenated keys in assertion ***
-    ).to.include.members(['1-1000000-A-G', '1-1003000-G-A']);
+    ).to.deep.equal(['1-1000000-A-G']);
     expect(abca4Variant2?.deducedInheritancePattern?.compHetDetails?.geneSymbol).to.equal('ABCA4');
 
     expect(abca4Variant3?.deducedInheritancePattern?.compHetDetails?.isCandidate).to.be.true;
     expect(
       abca4Variant3?.deducedInheritancePattern?.compHetDetails?.partnerVariantKeys
       // *** FIX: Use hyphenated keys in assertion ***
-    ).to.include.members(['1-1000000-A-G', '1-1002000-C-T']);
+    ).to.deep.equal(['1-1000000-A-G']);
     expect(abca4Variant3?.deducedInheritancePattern?.compHetDetails?.geneSymbol).to.equal('ABCA4');
   });
 
@@ -343,9 +343,9 @@ describe('Inheritance Analysis Integration Tests', function () {
   it('should correctly identify X-Linked Recessive (Male Proband)', async () => {
     // *** FIX: Use hyphenated keys ***
     const expected = {
-      'X-100000-A-G': 'x_linked_recessive',
-      'X-200000-C-T': 'x_linked_recessive',
-      'X-300000-G-A': 'reference',
+      'X-50100000-A-G': 'x_linked_recessive',
+      'X-50200000-C-T': 'x_linked_recessive',
+      'X-50300000-G-A': 'reference',
     };
     await runInheritanceTest('pedigree_xlr_male.vcf', 'pedigree_xlr_male.ped', expected);
   });
@@ -353,9 +353,9 @@ describe('Inheritance Analysis Integration Tests', function () {
   it('should correctly identify X-Linked Recessive (Female Proband)', async () => {
     // *** FIX: Use hyphenated keys ***
     const expected = {
-      'X-100000-A-G': 'x_linked_recessive',
-      'X-200000-C-T': 'reference',
-      'X-300000-G-A': 'x_linked_recessive',
+      'X-50100000-A-G': 'x_linked_recessive',
+      'X-50200000-C-T': 'reference',
+      'X-50300000-G-A': 'x_linked_recessive',
     };
     await runInheritanceTest('pedigree_xlr_female.vcf', 'pedigree_xlr_female.ped', expected);
   });
@@ -363,9 +363,9 @@ describe('Inheritance Analysis Integration Tests', function () {
   it('should correctly identify X-Linked Dominant (Male Proband)', async () => {
     // *** FIX: Use hyphenated keys ***
     const expected = {
-      'X-100000-A-G': 'x_linked_recessive', // Changed from x_linked_dominant based on priority
-      'X-200000-C-T': 'x_linked_recessive', // Changed from x_linked_dominant based on priority
-      'X-300000-G-A': 'reference',
+      'X-50100000-A-G': 'x_linked_dominant', // The affected heterozygous mother excludes recessive
+      'X-50200000-C-T': 'x_linked_dominant', // The affected heterozygous mother excludes recessive
+      'X-50300000-G-A': 'reference',
     };
     await runInheritanceTest('pedigree_xld_male.vcf', 'pedigree_xld_male.ped', expected);
   });
@@ -373,9 +373,9 @@ describe('Inheritance Analysis Integration Tests', function () {
   it('should correctly identify X-Linked Dominant (Female Proband)', async () => {
     // *** FIX: Use hyphenated keys ***
     const expected = {
-      'X-100000-A-G': 'x_linked_dominant',
-      'X-200000-C-T': 'x_linked_dominant',
-      'X-300000-G-A': 'reference',
+      'X-50100000-A-G': 'x_linked_dominant',
+      'X-50200000-C-T': 'x_linked_dominant',
+      'X-50300000-G-A': 'reference',
     };
     await runInheritanceTest('pedigree_xld_female.vcf', 'pedigree_xld_female.ped', expected);
   });
