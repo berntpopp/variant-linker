@@ -6,14 +6,21 @@ const { getBaseUrl } = require('./configHelper');
 /** @typedef {{seq_region_name: string, start: number, end: number, strand?: number, assembly?: string}} Region */
 /** @typedef {{original?: Region, mapped: Region}} Mapping */
 /** @typedef {import('./apiHelper').RequestOptions} RequestOptions */
+/** @typedef {import('./apiHelper').ProxyConfig} ProxyConfig */
 
 /** Map a complete GRCh37 region with an immutable source assembly context.
  * @param {string} region @param {boolean} [cacheEnabled] @param {RequestOptions} [requestOptions]
+ * @param {ProxyConfig} [proxyConfig]
  * @returns {Promise<{mappings: Mapping[]}>}
  */
-async function liftOverCoordinates(region, cacheEnabled = false, requestOptions = {}) {
+async function liftOverCoordinates(
+  region,
+  cacheEnabled = false,
+  requestOptions = {},
+  proxyConfig = null
+) {
   const endpoint = apiConfig.ensembl.endpoints.assemblyMap.replace(':region', region);
-  return fetchApi(endpoint, {}, cacheEnabled, 'GET', null, null, {
+  return fetchApi(endpoint, {}, cacheEnabled, 'GET', null, proxyConfig, {
     ...requestOptions,
     assembly: 'GRCh37',
     baseUrl: requestOptions.baseUrl || getBaseUrl('GRCh37'),
@@ -56,9 +63,10 @@ function constructLiftedVariant(variant, mapping) {
 }
 
 /** @param {string} chr @param {number} start @param {number} end
- * @param {boolean} cacheEnabled @param {RequestOptions} context @returns {Promise<string>}
+ * @param {boolean} cacheEnabled @param {RequestOptions} context
+ * @param {ProxyConfig} proxyConfig @returns {Promise<string>}
  */
-async function referenceSequence(chr, start, end, cacheEnabled, context) {
+async function referenceSequence(chr, start, end, cacheEnabled, context, proxyConfig) {
   if (start < 1 || end < start)
     throw new Error('Cannot anchor lifted variant before chromosome start');
   /** @type {{seq?: string}} */
@@ -68,7 +76,7 @@ async function referenceSequence(chr, start, end, cacheEnabled, context) {
     cacheEnabled,
     'GET',
     null,
-    null,
+    proxyConfig,
     { ...context, assembly: 'GRCh38', baseUrl: context.baseUrl || getBaseUrl('GRCh38') }
   );
   const sequence = response.seq?.toUpperCase();
@@ -80,15 +88,22 @@ async function referenceSequence(chr, start, end, cacheEnabled, context) {
 
 /** Validate complete, unambiguous mapping; orient alleles, validate REF and normalize indels.
  * @param {string} variant @param {boolean} [cacheEnabled] @param {RequestOptions} [requestOptions]
+ * @param {ProxyConfig} [proxyConfig]
  */
-async function liftOverVariant(variant, cacheEnabled = false, requestOptions = {}) {
+async function liftOverVariant(
+  variant,
+  cacheEnabled = false,
+  requestOptions = {},
+  proxyConfig = null
+) {
   const original = parseVcfVariant(variant);
   if (!original)
     throw new Error('Liftover requires an explicit small variant with a positive position');
   const response = await liftOverCoordinates(
     constructRegionString(original),
     cacheEnabled,
-    requestOptions
+    requestOptions,
+    proxyConfig
   );
   if (!Array.isArray(response.mappings) || response.mappings.length === 0)
     throw new Error('No liftover mapping found');
@@ -120,7 +135,8 @@ async function liftOverVariant(variant, cacheEnabled = false, requestOptions = {
     pos,
     mapped.end,
     cacheEnabled,
-    requestOptions
+    requestOptions,
+    proxyConfig
   );
   if (ref !== targetRef) throw new Error('Target reference mismatch after liftover');
   // Suffix trimming and left extension also reanchor reverse-strand indels.
@@ -135,7 +151,8 @@ async function liftOverVariant(variant, cacheEnabled = false, requestOptions = {
         pos - 1,
         pos - 1,
         cacheEnabled,
-        requestOptions
+        requestOptions,
+        proxyConfig
       );
       ref = preceding + ref;
       alt = preceding + alt;

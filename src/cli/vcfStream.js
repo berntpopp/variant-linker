@@ -16,8 +16,15 @@ async function processVcfStream(params) {
   if (params.calculateInheritance || params.ped || params.sampleMap) {
     throw new Error('Inheritance requires full-file analysis; omit --stream');
   }
-  const common = await prepareStream(params);
   const savePath = params.save || params.outputFile;
+  if (savePath) {
+    const input = fs.statSync(params.vcfInput, { bigint: true });
+    const output = fs.statSync(savePath, { bigint: true, throwIfNoEntry: false });
+    // Opening the destination truncates it, so compare identity through any link first.
+    if (output && input.dev === output.dev && input.ino === output.ino)
+      throw new Error('--stream cannot save onto its input: both paths are the same file');
+  }
+  const common = await prepareStream(params);
   const destination = savePath ? fs.createWriteStream(savePath) : process.stdout;
   // Observe errors immediately, including opening an invalid destination for an empty input.
   const completion = savePath ? finished(destination) : null;

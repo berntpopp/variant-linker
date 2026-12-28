@@ -7,6 +7,17 @@ const proxyquire = require('proxyquire');
 const { readVariantsFromVcf } = require('../src/vcfReader');
 const { filterAndFormatResults } = require('../src/variantLinkerProcessor');
 
+const schemaMeta = {
+  input: '1-100-A-C',
+  inputFormat: 'VCF',
+  recoderCalled: false,
+  batchSize: 1,
+  startTime: '2026-01-01T00:00:00.000Z',
+  endTime: '2026-01-01T00:00:00.000Z',
+  durationMs: 0,
+  batchProcessing: false,
+};
+
 describe('VCF stream and filter integrity', () => {
   let directory;
   beforeEach(() => {
@@ -66,6 +77,31 @@ describe('VCF stream and filter integrity', () => {
     assert.equal(rows.length, 1);
     assert.deepEqual(rows[0].split('\t').slice(0, 7), lines[1].split('\t').slice(0, 7));
     assert.equal(vcf.vcfRecordMap.size, 3);
+  });
+
+  it('splits pretty JSON per annotation without changing a byte', () => {
+    const annotation = {
+      input: 'line\nbreak "annotationData": []',
+      missing: undefined,
+      transcript_consequences: [{ impact: 'HIGH', terms: [] }],
+    };
+    for (const annotationData of [[], [annotation], [annotation, annotation, {}]]) {
+      const results = {
+        variantData: [{ note: '\n  "annotationData": []' }],
+        annotationData,
+        meta: { stepsPerformed: ['done'] },
+        vcfRecordMap: new Map([['key', {}]]),
+      };
+      for (const format of ['JSON', 'SCHEMA']) {
+        if (format === 'SCHEMA') Object.assign(results.meta, schemaMeta);
+        const whole = filterAndFormatResults(results, null, format);
+        const output = filterAndFormatResults(results, null, format, { jsonPieces: true });
+        assert.notEqual(typeof output, 'string');
+        const pieces = [...output];
+        assert.equal(pieces.join(''), whole);
+        assert(pieces.length > annotationData.length);
+      }
+    }
   });
 
   it('accounts for a failed liftover even when another variant was annotated', async () => {

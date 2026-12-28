@@ -4,8 +4,14 @@ const { errorMessage } = require('./input');
 /** Return validated target variants and the historical inverse lookup map used by VCF output.
  * @param {string[]} variants @param {boolean} [cacheEnabled]
  * @param {import('../apiHelper').RequestOptions} [requestOptions]
+ * @param {import('../apiHelper').ProxyConfig} [proxyConfig]
  */
-async function performLiftover(variants, cacheEnabled = false, requestOptions = {}) {
+async function performLiftover(
+  variants,
+  cacheEnabled = false,
+  requestOptions = {},
+  proxyConfig = null
+) {
   /** @type {string[]} */
   const liftedVariants = [];
   /** @type {Record<string, import('../analysisTypes').LiftoverMeta>} */
@@ -22,7 +28,12 @@ async function performLiftover(variants, cacheEnabled = false, requestOptions = 
       continue;
     }
     try {
-      const lifted = await liftOverVariant(originalVariant, cacheEnabled, requestOptions);
+      const lifted = await liftOverVariant(
+        originalVariant,
+        cacheEnabled,
+        requestOptions,
+        proxyConfig
+      );
       if (
         originalToLiftedMap[lifted.liftedKey] &&
         originalToLiftedMap[lifted.liftedKey] !== lifted.originalVariant
