@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const http = require('node:http');
+const { gzipSync } = require('node:zlib');
 const sinon = require('sinon');
 const axios = require('axios');
 const { fetchApi, parseProxyConfig } = require('../src/apiHelper');
@@ -34,13 +36,15 @@ describe('API reliability contracts', () => {
   });
 
   it('normalizes object ordering without confusing methods, bodies or assembly', async () => {
-    const get = sinon.stub(axios, 'get').resolves({ data: 'GET' });
-    const post = sinon.stub(axios, 'post').callsFake(async (_url, body) => ({ data: body.value }));
-    assert.equal(await fetchApi('/identity', { b: 2, a: 1 }, true), 'GET');
-    assert.equal(await fetchApi('/identity', { a: 1, b: 2 }, true), 'GET');
+    const get = sinon.stub(axios, 'get').resolves({ data: ['GET'] });
+    const post = sinon
+      .stub(axios, 'post')
+      .callsFake(async (_url, body) => ({ data: [body.value] }));
+    assert.deepEqual(await fetchApi('/identity', { b: 2, a: 1 }, true), ['GET']);
+    assert.deepEqual(await fetchApi('/identity', { a: 1, b: 2 }, true), ['GET']);
     assert.equal(get.callCount, 1);
-    assert.equal(await fetchApi('/identity', {}, true, 'POST', { value: 'one' }), 'one');
-    assert.equal(await fetchApi('/identity', {}, true, 'POST', { value: 'two' }), 'two');
+    assert.deepEqual(await fetchApi('/identity', {}, true, 'POST', { value: 'one' }), ['one']);
+    assert.deepEqual(await fetchApi('/identity', {}, true, 'POST', { value: 'two' }), ['two']);
     await fetchApi('/identity', {}, true, 'POST', { value: 'two' }, null, { assembly: 'hg19' });
     assert.equal(post.callCount, 3);
     assert.match(post.lastCall.args[0], /grch37/);
@@ -176,6 +180,60 @@ describe('API reliability contracts', () => {
       fetchApi('/reset', {}, false, 'GET', null, null, { maxRetries: 1, maxRetryDelayMs: 1 }),
       /reset/
     );
+    assert.equal(transport.callCount, 2);
+  });
+
+  describe('truncated and oversized 200 responses', () => {
+    let server;
+    let requests;
+    let baseUrl;
+    const payload = Buffer.from(JSON.stringify(Array.from({ length: 5000 }, (_, i) => i * 7919)));
+    beforeEach(async () => {
+      requests = 0;
+      server = http.createServer((request, response) => {
+        requests++;
+        const gzip = request.url.includes('gzip');
+        const body = gzip ? gzipSync(payload) : payload;
+        response.writeHead(200, {
+          'content-type': 'application/json',
+          'content-length': body.length,
+          ...(gzip ? { 'content-encoding': 'gzip' } : {}),
+        });
+        if (requests > 1) response.end(body);
+        else response.write(body.subarray(0, 2000), () => response.socket.destroy());
+      });
+      await new Promise((resolve) => {
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      baseUrl = `http://127.0.0.1:${server.address().port}`;
+    });
+    afterEach(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    const get = (endpoint, options) =>
+      fetchApi(endpoint, {}, false, 'GET', null, null, { baseUrl, maxRetryDelayMs: 1, ...options });
+
+    for (const encoding of ['plain', 'gzip']) {
+      it(`retries a ${encoding} response body cut by the socket`, async () => {
+        assert.equal((await get('/' + encoding)).length, 5000);
+        assert.equal(requests, 2);
+      });
+    }
+
+    it('does not retry a response above the size limit', async () => {
+      await assert.rejects(get('/plain', { maxResponseBytes: 100 }), /maxContentLength/);
+      assert.equal(requests, 1);
+    });
+  });
+
+  it('does not cache a 200 response that is not JSON', async () => {
+    const transport = sinon.stub(axios, 'get');
+    transport.onFirstCall().resolves({ status: 200, data: '<html>maintenance</html>' });
+    transport.resolves({ status: 200, data: { ok: true } });
+    await fetchApi('/maintenance', {}, true);
+    assert.deepEqual(await fetchApi('/maintenance', {}, true), { ok: true });
+    assert.deepEqual(await fetchApi('/maintenance', {}, true), { ok: true });
     assert.equal(transport.callCount, 2);
   });
 

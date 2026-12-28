@@ -130,7 +130,9 @@ async function fetchApi(
           signal
         );
         if (pacedOrigins.has(url.origin)) scheduler.observe(url.href, response.headers || {});
-        if (cacheEnabled) await abortable(Promise.resolve(setCache(key, response.data)), signal);
+        // A string is unparsed text, such as an HTML maintenance page served with status 200.
+        if (cacheEnabled && response.data && typeof response.data === 'object')
+          await abortable(Promise.resolve(setCache(key, response.data)), signal);
         return /** @type {T} */ (response.data);
       } catch (error) {
         signal.throwIfAborted();
@@ -138,11 +140,18 @@ async function fetchApi(
         if (pacedOrigins.has(url.origin))
           scheduler.observe(url.href, failure.response?.headers || {});
         const status = failure.response?.status;
-        const retryable = status
-          ? apiConfig.requests.retry.retryableStatusCodes.includes(status)
-          : ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'ERR_NETWORK'].includes(
-              failure.code || ''
-            );
+        // axios reports a cut body with the 200 response attached; the code or message depends
+        // on compression, and ERR_BAD_RESPONSE alone would also match the size limit.
+        const bodyCut =
+          status === 200 &&
+          (failure.code === 'ECONNRESET' || failure.message === 'stream has been aborted');
+        const retryable =
+          bodyCut ||
+          (status
+            ? apiConfig.requests.retry.retryableStatusCodes.includes(status)
+            : ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'ERR_NETWORK'].includes(
+                failure.code || ''
+              ));
         if (!retryable || attempt >= context.maxRetries || axios.isCancel(error)) throw error;
         const retryAfter = parseRetryAfter(failure.response?.headers?.['retry-after']);
         const backoff = apiConfig.requests.retry.baseDelayMs * 2 ** attempt;
