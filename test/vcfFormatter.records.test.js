@@ -89,7 +89,7 @@ describe('vcfFormatter', () => {
         expect(lines[1]).to.equal('##reference=GRCh38');
       });
 
-      it('should not duplicate VL_CSQ header definition if already present', () => {
+      it('should replace a stale VL_CSQ header definition instead of duplicating it', () => {
         const mockHeaderLines = [
           '##fileformat=VCFv4.2',
           '##INFO=<ID=VL_CSQ,Number=.,Type=String,Description="Existing Description">', // Already exists
@@ -110,7 +110,8 @@ describe('vcfFormatter', () => {
           mockVlCsqFormatFields
         );
         expect(countHeaderLines(output, 'ID=VL_CSQ')).to.equal(1);
-        expect(output).to.include('Existing Description'); // Original description preserved
+        expect(output).not.to.include('Existing Description');
+        expect(findHeaderLine(output, 'ID=VL_CSQ')).to.include(mockVlCsqFormatFields.join('|'));
       });
 
       it('should add #CHROM line if missing from original headers', () => {
