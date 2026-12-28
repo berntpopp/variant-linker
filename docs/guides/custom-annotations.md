@@ -62,7 +62,7 @@ chrX	10000	11000	regulatory_AR	900	+
 
 **Columns:**
 
-1. **Chromosome** (required): `chr1`, `1`, `chrX`, `X` (chr prefix optional)
+1. **Chromosome** (required): `chr1`, `1`, `chrX`, `X` (chr prefix optional; `chrM`, `M` and `MT` are equivalent)
 2. **Start** (required): 0-based start position
 3. **End** (required): 1-based end position
 4. **Name** (optional): Region identifier/description
@@ -325,11 +325,11 @@ Error: Error parsing BED file /path/to/missing.bed: ENOENT: no such file or dire
 **Invalid BED Format**
 
 ```bash
-Warning: Skipping invalid BED line 5: insufficient columns (2)
+Skipped 1 malformed BED line(s) in regions.bed
 ```
 
 - Ensure minimum 3 columns (chr, start, end)
-- Verify tab-separated format
+- Separate columns with tabs, or with spaces when a line contains no tab
 - Check for header lines
 
 **JSON Mapping Error**

@@ -12,7 +12,7 @@ const {
 async function parseBedFile(filePath) {
   debug('Parsing BED file: %s', filePath);
   try {
-    return parseBedText(await fs.readFile(filePath, 'utf8'));
+    return parseBedText(await fs.readFile(filePath, 'utf8'), filePath);
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     throw new Error(`Error parsing BED file ${filePath}: ${error.message}`, { cause: error });
