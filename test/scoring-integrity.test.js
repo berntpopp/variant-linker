@@ -2,6 +2,9 @@
 const assert = require('node:assert/strict');
 const sinon = require('sinon');
 const { getValueByPath } = require('../src/utils/pathUtils');
+const nock = require('nock');
+const { analyzeVariant } = require('../src/variantLinkerCore');
+const { clearCache } = require('../src/cache');
 const { applyScoring, parseScoringConfig } = require('../src/scoring');
 
 describe('Scoring and path integrity', () => {
@@ -143,5 +146,32 @@ describe('Scoring and path integrity', () => {
     assert.equal(getValueByPath({}, 'missing'), undefined);
     assert.equal(getValueByPath({ transcript: {} }, 'transcript.score', { score: 4 }), 4);
     assert.equal(getValueByPath({ values: { a: { x: 2 }, b: {} } }, 'values.*.x'), 2);
+  });
+
+  it('does not leak transcript scores into cached API responses', async () => {
+    const config = parseScoringConfig(
+      { variables: { raw: 'raw' } },
+      { transcriptLevel: [{ leaked_score: 'raw * 2' }] }
+    );
+    const request = nock('https://rest.ensembl.org')
+      .post(/^\/vep\/homo_sapiens\/region/)
+      .reply(200, [
+        { input: '1 100 . A C . . .', transcript_consequences: [{ transcript_id: 'T1', raw: 5 }] },
+      ]);
+    const analyze = (extra) =>
+      analyzeVariant({ variant: '1-100-A-C', cache: true, output: 'JSON', ...extra });
+    clearCache();
+    try {
+      const scored = await analyze({ scoringConfig: config });
+      const plain = await analyze({});
+      assert.ok(request.isDone());
+      assert.equal(scored.annotationData[0].transcript_consequences[0].leaked_score, 10);
+      assert.deepEqual(plain.annotationData[0].transcript_consequences, [
+        { transcript_id: 'T1', raw: 5 },
+      ]);
+    } finally {
+      clearCache();
+      nock.cleanAll();
+    }
   });
 });
