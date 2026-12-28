@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const defaults = require('../../config/cliDefaults.json');
-const { parseProxyConfig } = require('../apiHelper');
+const { parseProxyConfig, resolveRequestOptions } = require('../apiHelper');
 const debug = require('debug')('variant-linker:main');
 const debugDetailed = require('debug')('variant-linker:detailed');
 const debugAll = require('debug')('variant-linker:all');
@@ -110,6 +110,8 @@ function validateParams(params) {
   if (params.debug && (typeof params.debug !== 'number' || params.debug < 1 || params.debug > 3)) {
     throw new Error('Debug level must be a number between 1 and 3');
   }
+
+  if (params.assembly !== 'hg19tohg38') resolveRequestOptions({ assembly: params.assembly });
 
   // Validate hg19tohg38 assembly mode requirements
   if (params.assembly === 'hg19tohg38') {

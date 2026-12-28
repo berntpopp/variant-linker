@@ -8,7 +8,7 @@ const http = require('node:http');
 const { gzipSync } = require('node:zlib');
 const sinon = require('sinon');
 const axios = require('axios');
-const { fetchApi, parseProxyConfig } = require('../src/apiHelper');
+const { fetchApi, parseProxyConfig, resolveRequestOptions } = require('../src/apiHelper');
 const cache = require('../src/cache');
 const PersistentCache = require('../src/cache/PersistentCache');
 const vep = require('../src/vepRegionsAnnotation');
@@ -235,6 +235,26 @@ describe('API reliability contracts', () => {
     assert.deepEqual(await fetchApi('/maintenance', {}, true), { ok: true });
     assert.deepEqual(await fetchApi('/maintenance', {}, true), { ok: true });
     assert.equal(transport.callCount, 2);
+  });
+
+  it('rejects an unknown assembly instead of querying GRCh38', async () => {
+    const transport = sinon.stub(axios, 'get').resolves({ data: [] });
+    for (const assembly of ['b37', 'GRCh37.p13', 'hg19tohg38']) {
+      await assert.rejects(
+        fetchApi('/assembly', {}, false, 'GET', null, null, { assembly }),
+        /Unknown assembly/
+      );
+    }
+    assert.equal(transport.callCount, 0);
+    for (const [assembly, expected] of [
+      ['HG19', 'GRCh37'],
+      ['grch37', 'GRCh37'],
+      ['Hg38', 'GRCh38'],
+      ['GRCH38', 'GRCh38'],
+      [undefined, 'GRCh38'],
+      ['', 'GRCh38'],
+    ])
+      assert.equal(resolveRequestOptions({ assembly }).assembly, expected);
   });
 
   it('rejects invalid finite-budget options before transport', async () => {

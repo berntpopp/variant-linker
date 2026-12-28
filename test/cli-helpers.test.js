@@ -42,6 +42,7 @@ describe('CLI validation and output backpressure', () => {
     ['fractional chunk', { chunkSize: 1.5 }, /positive integer/],
     ['proxy auth without host', { proxyAuth: 'name:password' }, /requires --proxy/],
     ['stdin save', { isStreaming: true, save: 'file' }, /cannot be used with stdin/],
+    ['unknown assembly', { assembly: 'b37' }, /Unknown assembly/],
     ['liftover HGVS', { variant: 'rs123', assembly: 'hg19tohg38' }, /coordinate-based/],
   ]) {
     it('rejects ' + name, () => {

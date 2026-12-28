@@ -13,9 +13,12 @@ const apiConfig = require('../../config/apiConfig.json');
  * @param {RequestOptions} [options]
  */
 function resolveRequestOptions(options = {}) {
-  const assembly = ['hg19', 'grch37'].includes((options.assembly || '').toLowerCase())
-    ? 'GRCh37'
-    : 'GRCh38';
+  const requested = (options.assembly || 'GRCh38').toLowerCase();
+  if (!['hg19', 'grch37', 'hg38', 'grch38'].includes(requested))
+    throw new Error(
+      `Unknown assembly "${options.assembly}". Use hg19/GRCh37 or hg38/GRCh38 (analysis also accepts hg19tohg38)`
+    );
+  const assembly = ['hg19', 'grch37'].includes(requested) ? 'GRCh37' : 'GRCh38';
   const environmentUrl = typeof process !== 'undefined' ? process.env.ENSEMBL_BASE_URL : undefined;
   const resolved = {
     ...options,

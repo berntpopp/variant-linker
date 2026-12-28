@@ -47,6 +47,10 @@ coordinates to Ensembl or the explicitly selected annotation service.
 | `spreadsheetSafe`                                       | Protect CSV/TSV text cells for spreadsheet import.                                                                                   |
 | `columnConfig`                                          | Explicit ordered CSV/TSV column definitions.                                                                                         |
 
+`assembly` also accepts `GRCh37` and `GRCh38`; these names and `hg19`/`hg38` ignore case.
+Any other name, such as `b37` or `GRCh37.p13`, throws instead of falling back to `hg38`.
+The same names apply to `requestOptions.assembly`, which does not accept `hg19tohg38`.
+
 ## Return values and failures
 
 `JSON` returns an object with `annotationData` and `meta`, plus optional Recoder,
