@@ -53,6 +53,13 @@ Variants on X chromosome following recessive inheritance:
 - Carrier mothers transmit to 50% of sons
 - Affected fathers pass carrier status to all daughters
 
+### Y-linked (`y_linked`) and Mitochondrial (`mitochondrial`)
+
+- Y variants pass from father to son. The mother's genotype is ignored, and a Y call in an
+  affected female is reported as `non_mendelian`.
+- Mitochondrial variants pass from the mother to all children. The father's genotype is ignored.
+  `0/1` (heteroplasmic) and `1/1` or `1` (homoplasmic) all count as carrying the variant.
+
 ### Compound Heterozygous
 
 Two different variants in the same gene that together cause recessive phenotype:
@@ -256,14 +263,27 @@ IF index is HomAlt AND
 THEN pattern = autosomal_recessive
 ```
 
-**X-linked Patterns** (requires chromosome information):
+**X, Y and mitochondrial variants** use only the parents who can transmit the allele:
 
-- **X-linked Dominant (XLD)**:
-  - Affected males: Must have affected mother
-  - Affected females: One affected parent sufficient
-- **X-linked Recessive (XLR)**:
-  - Affected males: Carrier mother (Het) or affected mother
-  - Affected females: Both X chromosomes must carry variant
+| Position                | Informative parents                          |
+| ----------------------- | -------------------------------------------- |
+| X, male                 | mother (the father's genotype is irrelevant) |
+| X, female               | both                                         |
+| X or Y, pseudoautosomal | both; the autosomal patterns apply           |
+| Y                       | father                                       |
+| Mitochondrial DNA       | mother                                       |
+
+- **De novo**: every informative parent is reference. For mitochondrial DNA, low-level
+  heteroplasmy in the mother can be missed, so confirm it in more than one maternal tissue.
+- **X-linked recessive**: affected males carry the variant and their mothers are not reference;
+  affected females have two copies. No unaffected male carries it.
+- **X-linked dominant**: every affected individual carries the variant. A heterozygous affected
+  female is therefore dominant, not recessive.
+- When the sex is unknown, X-linked patterns end in `_possible`. This includes every trio given
+  with `--sample-map`, unless the index is heterozygous.
+
+Pseudoautosomal regions use the GRCh37 or GRCh38 coordinates of the annotation's
+`assembly_name`. Without it, a position counts as pseudoautosomal only if both assemblies agree.
 
 #### 4. Segregation Scoring
 
@@ -363,8 +383,8 @@ Split to:
 #### Hemizygous Calls (Male X Chromosome)
 
 - Males have single X chromosome
-- Genotypes reported as "1" (not "1/1")
-- Special handling for X-linked inheritance calculations
+- Genotypes written as "1" or "1/1" give the same result
+- Without a pedigree, a single sample with either call is reported as `potential_x_linked`
 
 #### Missing Genotypes
 

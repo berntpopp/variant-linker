@@ -17,6 +17,21 @@ const patternDeducer = require('./patternDeducer');
 const segregationChecker = require('./segregationChecker');
 const patternPrioritizer = require('./patternPrioritizer');
 const compoundHetAnalyzer = require('./compoundHetAnalyzer');
+const { getChromosomeType, isMale } = require('./pedigreeUtils');
+
+/**
+ * @param {import('../dataTypes').Annotation} annotation - Annotation with a CHR-POS-REF-ALT variantKey.
+ * @returns {{chrom: string, pos: number|string|undefined, assembly: unknown}} Variant position.
+ * @private
+ */
+function _variantInfo(annotation) {
+  const [chrom, pos] = String(annotation.variantKey).split('-');
+  return {
+    chrom: chrom || annotation.seq_region_name || annotation.chr || 'unknown',
+    pos: pos || annotation.start,
+    assembly: annotation.assembly_name,
+  };
+}
 
 /**
  * Determines the index/proband sample ID based on available information.
@@ -166,7 +181,6 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
         'de_novo',
         'autosomal_recessive',
         'x_linked_recessive',
-        'x_linked_dominant',
         'compound_heterozygous', // Confirmed CompHet itself is strong
       ];
       const weakPatterns = [
@@ -177,6 +191,7 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
         'potential_x_linked',
         'non_mendelian',
         'autosomal_dominant', // Can be overridden by confirmed CompHet
+        'x_linked_dominant', // Same, for two X variants in a female
         // Add other potential initial patterns if needed
         'autosomal_dominant_possible',
         'autosomal_recessive_possible',
@@ -376,16 +391,12 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
 
     try {
       // 1. Deduce Patterns
-      // We need chrom info. Extract from key or annotation if possible.
-      const keyParts = variantKey.split('-'); // Use hyphen now
-      const chrom = keyParts[0] || annotation.seq_region_name || annotation.chr || 'unknown';
-      const variantInfo = { chrom: chrom }; // Use consistent chrom value
       debugDetailed(`  --> Calling patternDeducer.deduceInheritancePatterns for ${variantKey}...`);
       const possiblePatterns = patternDeducer.deduceInheritancePatterns(
         genotypes,
         pedigreeData,
         sampleMap,
-        variantInfo
+        _variantInfo(annotation)
       );
       debugDetailed(`  <-- deduceInheritancePatterns result: ${JSON.stringify(possiblePatterns)}`);
 
@@ -483,7 +494,14 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
     return results; // Return results from Pass 1
   }
 
-  const geneVariantsMap = _groupAnnotationsByGene(annotations);
+  // Two variants can only be in trans where the index has two homologous chromosomes.
+  const indexIsMale = !!pedigreeData && isMale(indexSampleId, pedigreeData);
+  const geneVariantsMap = _groupAnnotationsByGene(
+    annotations.filter((annotation) => {
+      const type = getChromosomeType(_variantInfo(annotation));
+      return type === 'autosomal' || (type === 'X' && !indexIsMale);
+    })
+  );
 
   if (geneVariantsMap.size === 0) {
     debugDetailed('No gene groups found for compound heterozygous analysis.');
