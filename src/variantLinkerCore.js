@@ -210,12 +210,17 @@ async function analyzeVariant(params) {
     // Build genotypesMap from vcfRecordMap (passed in params for VCF input)
     if (params.vcfRecordMap && params.vcfRecordMap.size > 0) {
       debugDetailed(`Building genotypesMap from provided vcfRecordMap...`);
+      const liftedByOriginal = new Map(
+        Object.entries(params.originalToLiftedMap || {}).map(([lifted, original]) => [
+          original,
+          lifted,
+        ])
+      );
       for (const [key, recordData] of params.vcfRecordMap.entries()) {
         if (recordData.genotypes && recordData.genotypes.size > 0) {
           genotypesMap.set(key, recordData.genotypes);
-          for (const [lifted, original] of Object.entries(params.originalToLiftedMap || {})) {
-            if (original === key) genotypesMap.set(lifted, recordData.genotypes);
-          }
+          const lifted = liftedByOriginal.get(key);
+          if (lifted) genotypesMap.set(lifted, recordData.genotypes);
           // Debug log added inside loop below for clarity
         } else {
           debugDetailed(` -> No genotype data found in VCF record map entry for variant ${key}`);
@@ -377,7 +382,10 @@ async function analyzeVariant(params) {
   /** @type {import('./analysisTypes').Metadata} */
   const metaInfo = {
     inputFormat: result.inputFormat || (params.vcfInput ? 'VCF' : 'mixed'),
-    recoderCalled: variants.some((variant) => detectInputFormat(variant) === 'HGVS'),
+    // Empty inputs fail before recoding but carry the default HGVS format.
+    recoderCalled: result.annotationData.some(
+      (annotation) => annotation.inputFormat === 'HGVS' && Boolean(annotation.originalInput)
+    ),
     input: batchProcessing ? variants : variants[0],
     batchSize: variants.length,
     stepsPerformed,

@@ -153,6 +153,43 @@ describe('Core acquisition identity and accounting', () => {
     );
   });
 
+  it('enumerates the liftover map once however many VCF records need genotypes', async () => {
+    stubLiftoverTransport();
+    const variants = ['1-100-A-C', '1-200-A-C', '1-300-A-C'];
+    const entries = sinon.spy(Object, 'entries');
+    const result = await analyzeVariant({
+      variants,
+      vcfInput: true,
+      assembly: 'hg19tohg38',
+      calculateInheritance: true,
+      vcfRecordMap: new Map(
+        variants.map((key) => [key, { genotypes: new Map([['child', '0/1']]) }])
+      ),
+    });
+    const scans = entries.args.filter(([value]) => value?.['1-1100-A-C'] === '1-100-A-C');
+    entries.restore();
+    assert.equal(scans.length, 1);
+    for (const annotation of result.annotationData)
+      assert.notEqual(
+        annotation.deducedInheritancePattern.prioritizedPattern,
+        'unknown_not_processed'
+      );
+  });
+
+  it('keeps finished results when one variant of a library batch is empty', async () => {
+    sinon.stub(axios, 'post').callsFake(async (_url, body) => ({
+      data: body.ids
+        ? body.ids.map((input) => ({ A: { input, vcf_string: ['1-100-A-C'] } }))
+        : body.variants.map((input) => ({ input })),
+    }));
+    const result = await analyzeVariant({ variants: ['1-100-A-C', ''] });
+    assert.equal(result.annotationData[0].variantKey, '1-100-A-C');
+    assert.match(result.annotationData[1].error, /No variant/);
+    assert.equal(result.meta.recoderCalled, false);
+    const recoded = await analyzeVariant({ variants: ['1-100-A-C', 'rs1'] });
+    assert.equal(recoded.meta.recoderCalled, true);
+  });
+
   it('retries transcript versions without mutating caller options', async () => {
     const recoder = sinon.stub();
     recoder.onFirstCall().resolves([{ A: { vcf_string: ['unsupported'] } }]);
