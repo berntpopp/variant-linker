@@ -116,13 +116,16 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
               ? Number(entry.originalRecordId.split(':')[1])
               : positionGroups.size,
             alts: new Map(),
+            altAnnotations: [],
           });
         }
-        const alts = positionGroups.get(recordId)?.alts;
+        const { alts, altAnnotations = [] } = positionGroups.get(recordId) || {};
+        const annotations = annotationsByKey.get(key) || [];
+        if (entry.altIndex) altAnnotations[entry.altIndex - 1] = annotations;
         // One record can hold the same symbolic ALT twice, with different lengths.
         const sameAlt = alts?.get(entry.alt)?.annotations || [];
         alts?.set(entry.alt, {
-          annotations: [...new Set([...sameAlt, ...(annotationsByKey.get(key) || [])])],
+          annotations: [...new Set([...sameAlt, ...annotations])],
           originalInfo: record.INFO,
           originalQual: record.QUAL,
           originalFilter: record.FILTER,
@@ -237,12 +240,12 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
 /**
  * Formats the inheritance values of one ALT allele; '.' marks an allele without a call.
  *
- * @param {import('./dataTypes').VcfAltData|undefined} altData - Data of the ALT allele, if any.
+ * @param {import('./dataTypes').Annotation[]|undefined} annotations - Annotations of the allele, if any.
  * @returns {{pattern: string, compHet: string}} VL_DED_INH and VL_COMPHET values.
  * @private
  */
-function _formatInheritance(altData) {
-  const inheritance = altData?.annotations?.find(
+function _formatInheritance(annotations) {
+  const inheritance = annotations?.find(
     (annotation) => annotation.deducedInheritancePattern
   )?.deducedInheritancePattern;
   const result = { pattern: '.', compHet: '.' };
@@ -353,7 +356,11 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
   const altAlleles = positionGroupData.originalLine
     ? positionGroupData.originalLine.split('\t')[4].split(',')
     : [...positionGroupData.alts.keys()];
-  const inheritance = altAlleles.map((alt) => _formatInheritance(positionGroupData.alts.get(alt)));
+  const inheritance = altAlleles.map((alt, index) =>
+    _formatInheritance(
+      positionGroupData.altAnnotations?.[index] || positionGroupData.alts.get(alt)?.annotations
+    )
+  );
   const patterns = inheritance.map(({ pattern }) => pattern);
   const compHets = inheritance.map(({ compHet }) => compHet);
   if (patterns.some((value) => value !== '.')) infoParts.push(`VL_DED_INH=${patterns.join(',')}`);

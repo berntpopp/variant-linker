@@ -4,6 +4,7 @@ const sinon = require('sinon');
 const axios = require('axios');
 const { analyzeVariant } = require('../src/variantLinkerCore');
 const { parseVcfText } = require('../src/vcfReader');
+const { formatAnnotationsToVcf } = require('../src/vcfFormatter');
 
 const HEADER = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO';
 /** @param {string[]} rows CHROM POS REF ALT INFO, space separated */
@@ -131,5 +132,19 @@ describe('Structural variants from VCF', () => {
       rows.map((row) => row.match(/G\d+/g)),
       [['G200'], ['G900'], ['G300', 'G400']]
     );
+  });
+  it('gives equal symbolic ALTs of one record their own inheritance', () => {
+    const vcf = parse('1 100 G <DEL>,<DEL> END=400;SVLEN=-200,-300');
+    const [first, second] = vcf.variantsToProcess;
+    const output = formatAnnotationsToVcf(
+      [
+        { variantKey: first, deducedInheritancePattern: 'autosomal_dominant' },
+        { variantKey: second, deducedInheritancePattern: 'de_novo' },
+      ],
+      vcf.vcfRecordMap,
+      vcf.headerLines,
+      ['Allele']
+    );
+    assert.match(output, /VL_DED_INH=autosomal_dominant,de_novo$/m);
   });
 });

@@ -12,6 +12,8 @@ function detectInputFormat(variant) {
   if (!variant) throw new Error('No variant provided.');
   const cleaned = variant.trim().replace(/^chr/i, '');
   if (/^[0-9XYM]+:\d+-\d+:(DEL|DUP|CNV|CUSTOM|INS|INV)$/i.test(cleaned)) return 'CNV';
+  // SPDI (accession:position:deleted:inserted) counts from 0, so the recoder must resolve it.
+  if (/^[A-Z]{2}_\d+\.\d+:\d+:/i.test(cleaned)) return 'HGVS';
   return parseVcfVariant(cleaned) ? 'VCF' : 'HGVS';
 }
 /** @param {string} variant */
@@ -145,7 +147,12 @@ function recodedVariants(result, variant) {
     throw new Error(
       `No valid VCF string found in Variant Recoder response for variant "${variant}"`
     );
-  return variants;
+  // The recoder repeats an allele on its LRG sequence; keep that only without a genomic one.
+  const genomic = variants.filter(({ standardKey }) => !standardKey.startsWith('LRG_'));
+  // Ensembl returns the alleles of an rsID in random order.
+  return (genomic.length ? genomic : variants).sort((a, b) =>
+    a.standardKey < b.standardKey ? -1 : 1
+  );
 }
 /** @param {unknown} variantData @param {string} variant */
 async function processVariantRecoderResponse(variantData, variant) {

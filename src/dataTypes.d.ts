@@ -169,6 +169,7 @@ export interface OriginalVcfRecord {
 export interface FormatterEntry {
   originalRecord: OriginalVcfRecord;
   alt: string;
+  altIndex?: number;
   originalRecordId?: string;
   originalLine?: string;
   records?: FormatterEntry[];
@@ -189,4 +190,6 @@ export interface VcfGroup {
   originalLine?: string;
   recordOrder?: number;
   alts: Map<string, VcfAltData>;
+  /** Annotations by ALT position, because one record can hold equal symbolic ALTs. */
+  altAnnotations?: Annotation[][];
 }

@@ -35,10 +35,7 @@ async function processSingleVariant(variant, params, dependencies) {
         params.requestOptions
       );
       const recoderData = alignResponses(variantData, [input], true)[0];
-      const coordinates = recodedVariants(recoderData, input);
-      // The recoder repeats an allele on its LRG sequence; keep that only without a genomic one.
-      const genomic = coordinates.filter(({ standardKey }) => !standardKey.startsWith('LRG_'));
-      return (genomic.length ? genomic : coordinates).map((coordinate) => ({
+      return recodedVariants(recoderData, input).map((coordinate) => ({
         ...coordinate,
         originalInput: variant,
         inputFormat,

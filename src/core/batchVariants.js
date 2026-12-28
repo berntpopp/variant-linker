@@ -79,17 +79,26 @@ async function processBatchVariants(variants, params, dependencies) {
     }
   });
   if (hgvs.length) {
+    // Ensembl reads a whole POST in the format of its first ID: after an rsID, HGVS resolves to a
+    // wrong position. The colon count separates rsIDs (0), HGVS (1) and SPDI (3).
     const unique = [...new Set(hgvs.map((entry) => entry.variant))];
-    const responses = await dependencies.variantRecoderPost(
-      unique,
-      params.recoderOptions,
-      params.cache,
-      params.proxyConfig,
-      params.requestOptions
-    );
-    const recoderByInput = new Map(
-      alignResponses(responses, unique, true).map((entry, index) => [unique[index], entry])
-    );
+    /** @param {string} variant */
+    const format = (variant) => variant.split(':').length - 1;
+    /** @type {Map<string, import('../dataTypes').Annotation>} */
+    const recoderByInput = new Map();
+    for (const colons of new Set(unique.map(format))) {
+      const ids = unique.filter((variant) => format(variant) === colons);
+      const responses = await dependencies.variantRecoderPost(
+        ids,
+        params.recoderOptions,
+        params.cache,
+        params.proxyConfig,
+        params.requestOptions
+      );
+      alignResponses(responses, ids, true).forEach((entry, index) =>
+        recoderByInput.set(ids[index], entry)
+      );
+    }
     for (const { variant, index } of hgvs) {
       const result = recoderByInput.get(variant);
       try {
