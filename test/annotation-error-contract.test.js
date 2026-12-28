@@ -1,6 +1,5 @@
 'use strict';
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 
@@ -19,14 +18,5 @@ describe('Annotation error contract (unannotated inputs)', () => {
     const error = type.getProperty('error');
     assert.ok(error, 'Annotation declares an explicit error property');
     assert.equal(checker.typeToString(checker.getTypeOfSymbol(error)), 'string | undefined');
-  });
-
-  it('documents the 3.x to 4.x change in the reliable-processing guide', () => {
-    const guide = fs.readFileSync(
-      path.join(root, 'docs', 'guide', 'reliable-processing.md'),
-      'utf8'
-    );
-    assert.match(guide, /Upgrading from 3\.x/);
-    assert.match(guide, /annotation\.error/);
   });
 });

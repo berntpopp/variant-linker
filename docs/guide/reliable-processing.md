@@ -50,9 +50,12 @@ assembly. Use JSON when consuming detailed liftover provenance.
 
 ## Upgrading from 3.x
 
-Inputs that the VEP endpoint did not annotate are now reported, not dropped. Version
-3.x returned no `annotationData` entry for such an input; version 4 returns an entry
-that keeps the input identity (`originalInput`, `variantKey`, `vcfString`), has an empty
+Version 4 requires Node.js 22.14 or newer, and custom scoring formulas must use the
+[restricted expression language](#scoring-and-tabular-text).
+
+Inputs that could not be annotated are now reported, not dropped. Version 3.x returned
+no `annotationData` entry when VEP did not answer for an input; version 4 returns an
+entry that keeps the input identity (`originalInput`, `variantKey`), has an empty
 `transcript_consequences` and sets `error` (for example
 `"No annotation returned for this input"`). Code that treated the presence of an entry
 as success must check `annotation.error` first:
@@ -61,8 +64,7 @@ as success must check `annotation.error` first:
 const annotated = result.annotationData.filter((annotation) => !annotation.error);
 ```
 
-`Annotation.error` is typed as `string | undefined`. Match on its presence, not on the
-message text, which may change.
+Check whether `error` is set. Do not match on the message text, which may change.
 
 ## Scoring and tabular text
 
