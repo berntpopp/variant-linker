@@ -174,4 +174,22 @@ describe('Scoring and path integrity', () => {
       nock.cleanAll();
     }
   });
+
+  it('does not extract transcript variables without transcript-level formulas', () => {
+    let reads = 0;
+    const transcript = {
+      get raw() {
+        reads++;
+        return 1;
+      },
+    };
+    const config = parseScoringConfig(
+      { variables: { raw: 'raw' } },
+      { annotationLevel: [{ score: 'raw' }], transcriptLevel: [] }
+    );
+    const annotation = { raw: 4, transcript_consequences: [transcript] };
+    assert.equal(applyScoring([annotation], config)[0].score, 4);
+    assert.equal(annotation.score, 4);
+    assert.equal(reads, 0);
+  });
 });
