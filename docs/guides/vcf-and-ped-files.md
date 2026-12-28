@@ -111,7 +111,12 @@ FAM002 GRANDMOM 0 0 2 0              # Grandmother (unknown status)
 
 - **Flexible Delimiters**: Supports both tabs and spaces as column separators
 - **Comment Support**: Lines starting with '#' are treated as comments
-- **Multiple Families**: Single PED file can contain multiple family structures
+- **Multiple Families**: A PED file can contain several families, but each run analyzes one: the
+  family of the index sample (the first affected sample in the PED file that the VCF contains, or the
+  index of `--sample-map`). A warning on stderr reports other families that have genotypes. Run each
+  family separately with its own PED file.
+- **Unique Sample IDs**: A sample ID used by two families is an error, because VCF samples have no
+  family ID
 - **Relationship Validation**: Automatically validates parent-child relationships
 
 ### PED Usage Examples

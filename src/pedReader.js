@@ -49,6 +49,7 @@ async function readPedigree(filePath) {
 
 /** Parse PED text into a sample-keyed pedigree, shared by Node and browser callers.
  * @param {string} text @returns {import('./dataTypes').Pedigree}
+ * @throws {Error} If two families use the same sample ID
  */
 function parsePedigreeText(text) {
   // Split into lines and filter out empty lines and comments
@@ -87,6 +88,15 @@ function parsePedigreeText(text) {
     if (![0, 1, 2].includes(affectedStatus)) {
       const msg = `Line ${i + 1}: Bad status "${affectedStatusCode}" (${sampleId}). Set to 0.`;
       debug(msg);
+    }
+
+    // VCF samples carry no family ID, so an ID used by two families cannot be matched to either.
+    const previous = pedigreeData.get(sampleId);
+    if (previous && previous.familyId !== familyId) {
+      throw new Error(
+        `Sample ID "${sampleId}" is used in families "${previous.familyId}" and "${familyId}". ` +
+          'Sample IDs must be unique in the PED file.'
+      );
     }
 
     // Store parsed data

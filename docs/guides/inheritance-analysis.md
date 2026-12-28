@@ -221,8 +221,11 @@ The inheritance analysis engine uses a multi-step calculation process:
 The system identifies the proband/index sample using this priority:
 
 - Explicit `sampleMap` with 'index' or 'proband' designation
-- First affected individual (phenotype = '2') in PED file
+- First affected individual (phenotype = '2') in PED file who has genotypes in the VCF
 - First sample ID in the VCF genotype data
+
+If the PED file contains several families, only the family of this sample is analyzed. A warning
+reports other families that have genotypes.
 
 #### 2. Genotype Classification
 
