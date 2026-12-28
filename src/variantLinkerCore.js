@@ -91,7 +91,8 @@ async function analyzeVariant(params) {
     const { liftedVariants, liftoverMeta, originalToLiftedMap } = await performLiftover(
       variants,
       params.cache,
-      params.requestOptions
+      params.requestOptions,
+      params.proxyConfig
     );
 
     // Overwrite the variants list with the successfully lifted ones

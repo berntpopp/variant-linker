@@ -6,6 +6,7 @@ const { processBatchVariants } = require('../src/core/batchVariants');
 const { processSingleVariant } = require('../src/core/singleVariant');
 const { alignResponses } = require('../src/core/responseMatching');
 const { performLiftover } = require('../src/core/liftover');
+const { analyzeVariant } = require('../src/variantLinkerCore');
 
 describe('Core acquisition identity and accounting', () => {
   afterEach(() => sinon.restore());
@@ -108,6 +109,48 @@ describe('Core acquisition identity and accounting', () => {
     assert.equal(result.originalToLiftedMap['2-200-T-G'], '1-100-A-C');
     assert.equal(result.liftoverMeta['1-100-A-C'].targetAssembly, 'GRCh38');
     assert.equal(result.liftoverMeta.rs1.status, 'error');
+  });
+
+  /** Lift position n on chromosome 1 to n + 1000 and annotate every submitted line. */
+  function stubLiftoverTransport() {
+    const get = sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (!url.includes('/map/')) return { data: { seq: 'A' } };
+      const position = Number(url.match(/1:(\d+)-/)[1]);
+      const region = { seq_region_name: '1', strand: 1 };
+      return {
+        data: {
+          mappings: [
+            {
+              original: { ...region, start: position, end: position },
+              mapped: { ...region, start: position + 1000, end: position + 1000 },
+            },
+          ],
+        },
+      };
+    });
+    const post = sinon
+      .stub(axios, 'post')
+      .callsFake(async (_url, body) => ({ data: body.variants.map((input) => ({ input })) }));
+    return { get, post };
+  }
+
+  it('sends every hg19tohg38 request through the configured proxy', async () => {
+    const { get, post } = stubLiftoverTransport();
+    const proxyConfig = { protocol: 'http', host: 'proxy.test', port: 3128 };
+    const result = await analyzeVariant({
+      variants: ['1-100-A-C'],
+      assembly: 'hg19tohg38',
+      proxyConfig,
+    });
+    assert.equal(result.annotationData[0].variantKey, '1-1100-A-C');
+    assert.equal(get.callCount, 2);
+    assert.match(get.firstCall.args[0], /grch37/);
+    assert.equal(new URL(get.secondCall.args[0]).origin, 'https://rest.ensembl.org');
+    assert.equal(new URL(post.firstCall.args[0]).origin, 'https://rest.ensembl.org');
+    assert.deepEqual(
+      [...get.args, ...post.args].map((args) => args.at(-1).proxy),
+      [proxyConfig, proxyConfig, proxyConfig]
+    );
   });
 
   it('retries transcript versions without mutating caller options', async () => {
