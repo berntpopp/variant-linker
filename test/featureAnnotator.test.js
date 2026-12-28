@@ -186,7 +186,7 @@ describe('featureAnnotator', () => {
 
       const result = annotateOverlaps(annotationData, features);
 
-      expect(mockIntervalTree.search).to.have.been.calledWith(1500, 1501);
+      sinon.assert.calledWith(mockIntervalTree.search, 1500, 1501);
       expect(result[0].user_feature_overlap).to.have.length(1);
       expect(result[1].user_feature_overlap).to.have.length(1);
     });

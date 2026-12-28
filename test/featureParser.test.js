@@ -4,13 +4,11 @@
  */
 
 const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
+const chaiAsPromised = require('chai-as-promised').default;
 const sinon = require('sinon');
-const sinonChai = require('sinon-chai');
 const proxyquire = require('proxyquire');
 
 chai.use(chaiAsPromised);
-chai.use(sinonChai);
 const { expect } = chai;
 
 describe('featureParser', () => {

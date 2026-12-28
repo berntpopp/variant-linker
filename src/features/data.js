@@ -3,10 +3,17 @@ const path = require('path');
 const IntervalTree = require('node-interval-tree').default;
 /** @typedef {{beds?:Array<{source:string,regions:import('../dataTypes').BedRegion[]}>,geneLists?:Array<{source:string,genes:import('../dataTypes').GeneRecord[]}>,jsonGenes?:Array<{source:string,genes:import('../dataTypes').GeneRecord[]}>}} FeatureSources */
 
-/** Parse BED text; coordinates remain zero-based half-open until tree construction.
- * @param {string} text @returns {import('../dataTypes').BedRegion[]}
+/** Strip any chr prefix and name the mitochondrion MT, as VEP does.
+ * @param {unknown} name @returns {string}
  */
-function parseBedText(text) {
+function normalizeChrom(name) {
+  return String(name).replace(/^chr/i, '').replace(/^M$/i, 'MT');
+}
+
+/** Parse BED text; coordinates remain zero-based half-open until tree construction.
+ * @param {string} text @param {string} [source] @returns {import('../dataTypes').BedRegion[]}
+ */
+function parseBedText(text, source = 'BED data') {
   const lines = text
     .split('\n')
     .map((line) => line.trim())
@@ -16,7 +23,7 @@ function parseBedText(text) {
     );
   const regions = [];
   for (const [index, line] of lines.entries()) {
-    const columns = line.split('\t');
+    const columns = line.split(line.includes('\t') ? '\t' : /\s+/);
     if (columns.length < 3) continue;
     const chrom = columns[0].replace(/^chr/i, '');
     const start = parseInt(columns[1], 10),
@@ -31,6 +38,8 @@ function parseBedText(text) {
       strand: columns[5] || null,
     });
   }
+  const skipped = lines.length - regions.length;
+  if (skipped > 0) console.warn(`Skipped ${skipped} malformed BED line(s) in ${source}`);
   return regions;
 }
 
@@ -87,7 +96,8 @@ function buildFeatures(sources = {}) {
   const geneSets = new Map();
   for (const { source, regions } of sources.beds || []) {
     for (const region of regions) {
-      featuresByChrom[region.chrom] ||= new IntervalTree();
+      const chrom = normalizeChrom(region.chrom);
+      featuresByChrom[chrom] ||= new IntervalTree();
       const data = {
         low: region.start + 1,
         high: region.end,
@@ -96,7 +106,7 @@ function buildFeatures(sources = {}) {
         score: region.score,
         strand: region.strand,
       };
-      featuresByChrom[region.chrom].insert(data.low, data.high, data);
+      featuresByChrom[chrom].insert(data.low, data.high, data);
     }
   }
   for (const [type, files] of /** @type {const} */ ([
@@ -118,4 +128,10 @@ function buildFeatures(sources = {}) {
   }
   return { featuresByChrom, geneSets };
 }
-module.exports = { parseBedText, parseGeneListText, parseJsonGenesData, buildFeatures };
+module.exports = {
+  normalizeChrom,
+  parseBedText,
+  parseGeneListText,
+  parseJsonGenesData,
+  buildFeatures,
+};

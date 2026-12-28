@@ -119,6 +119,40 @@ describe('CLI stream contracts', function () {
     }
   });
 
+  it('refuses to stream onto its own input through any name of the file', () => {
+    const input = path.join(directory, 'input.vcf');
+    const content =
+      '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tC\t.\t.\t.\n';
+    fs.writeFileSync(input, content);
+    const symlink = path.join(directory, 'symlink.vcf');
+    const hardlink = path.join(directory, 'hardlink.vcf');
+    fs.symlinkSync(input, symlink);
+    fs.linkSync(input, hardlink);
+    for (const save of [input, symlink, hardlink]) {
+      const result = runCli(
+        ['--stream', '--vcf-input', input, '--output', 'VCF', '--save', save],
+        ''
+      );
+      expect(result.status).not.to.equal(0);
+      expect(result.stderr).to.include('same file');
+      expect(fs.readFileSync(input, 'utf8')).to.equal(content);
+    }
+  });
+
+  it('writes the same pretty JSON to a file and to stdout', () => {
+    const output = path.join(directory, 'result.json');
+    for (const format of ['JSON', 'SCHEMA']) {
+      const args = ['--variants', '1-100-A-C,1-200-A-C', '--output', format];
+      const saved = runCli([...args, '--save', output], '');
+      expect(saved.status, saved.stderr).to.equal(0);
+      const file = fs.readFileSync(output, 'utf8');
+      expect(file).to.equal(JSON.stringify(JSON.parse(file), null, 2));
+      const printed = runCli(args, '').stdout;
+      expect(printed).to.equal(JSON.stringify(JSON.parse(printed), null, 2) + '\n');
+      expect(JSON.parse(printed).annotationData).to.deep.equal(JSON.parse(file).annotationData);
+    }
+  });
+
   it('emits exactly one compact JSON document per stdin chunk', () => {
     const result = runCli(['--output', 'JSON', '--chunk-size', '1'], '1-100-A-C\n1-200-A-C\n');
     expect(result.status, result.stderr).to.equal(0);

@@ -62,6 +62,7 @@ export interface AnalysisParams extends FeatureParams {
   _transcriptVersionFallback?: TranscriptFallback;
   columnConfig?: Column[];
   spreadsheetSafe?: boolean;
+  jsonPieces?: boolean;
 }
 export interface TranscriptFallback {
   originalVariant: string;

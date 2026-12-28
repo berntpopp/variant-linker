@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const sinon = require('sinon');
 const api = require('../src');
 const { readVariantsFromVcf } = require('../src/vcfReader');
 const { readPedigree } = require('../src/pedReader');
@@ -81,6 +82,47 @@ describe('Public in-memory data parsers', () => {
     assert.equal(features.featuresByChrom['1'].search(100, 100).length, 0);
     assert.equal(features.featuresByChrom['1'].search(101, 101).length, 1);
     assert.equal(features.geneSets.get('GENE1')[1].rank, 7);
+  });
+  it('matches mitochondrial regions regardless of chrM, M or MT naming', () => {
+    for (const bedName of ['chrM', 'M', 'MT', 'chrMT']) {
+      const features = api.buildFeatures({
+        beds: [{ source: 'mt.bed', regions: api.parseBedText(`${bedName}\t3000\t4000\tmt`) }],
+      });
+      for (const name of ['MT', 'chrM', 'M']) {
+        const [result] = api.annotateOverlaps(
+          [{ seq_region_name: name, start: 3243, end: 3243 }],
+          features
+        );
+        assert.equal(result.user_feature_overlap.length, 1, `${bedName} vs ${name}`);
+        assert.equal(result.user_feature_overlap[0].chrom, 'MT');
+      }
+    }
+  });
+  it('reads space-separated BED lines and keeps spaces inside tab-separated names', () => {
+    const warning = sinon.stub(console, 'warn');
+    try {
+      const regions = api.parseBedText('chr1 99  200 r1 7 +\nchr2\t99\t200\tmy region\n');
+      assert.deepEqual(regions, [
+        { chrom: '1', start: 99, end: 200, name: 'r1', score: 7, strand: '+' },
+        { chrom: '2', start: 99, end: 200, name: 'my region', score: null, strand: null },
+      ]);
+      assert.equal(warning.callCount, 0);
+    } finally {
+      warning.restore();
+    }
+  });
+  it('reports skipped malformed BED lines in one warning naming the file', async () => {
+    const file = path.join(directory, 'bad.bed');
+    fs.writeFileSync(file, '# comment\ntrack name=x\nchr1 5\nchr1\tx\t9\nchr1\t9\t5\nchr1\t1\t5\n');
+    const warning = sinon.stub(console, 'warn');
+    try {
+      const features = await loadFeatures({ bedFile: [file] });
+      assert.equal(features.featuresByChrom['1'].search(2, 5).length, 1);
+      assert.equal(warning.callCount, 1);
+      assert.match(warning.firstCall.args[0], /Skipped 3 malformed BED line.*bad\.bed/);
+    } finally {
+      warning.restore();
+    }
   });
   it('exports feature defaults and independent inheritance analysis', () => {
     assert.equal(api.parseGeneListText('GENE1')[0].source, 'genes');

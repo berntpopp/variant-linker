@@ -39,14 +39,14 @@ Variant-Linker can generate annotated VCF files from any input type:
 The `VL_CSQ` field contains pipe-delimited annotations similar to VEP's CSQ format:
 
 ```
-Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|SIFT|PolyPhen
+Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|Existing_variation|SIFT|PolyPhen
 ```
 
 #### Example VCF Output Header
 
 ```vcf
 ##fileformat=VCFv4.2
-##INFO=<ID=VL_CSQ,Number=.,Type=String,Description="Consequence annotations from variant-linker. Format: Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|SIFT|PolyPhen">
+##INFO=<ID=VL_CSQ,Number=.,Type=String,Description="VariantLinker Consequence Annotation using VEP/Custom. Format: Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|Existing_variation|SIFT|PolyPhen">
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO
 ```
 
