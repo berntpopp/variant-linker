@@ -59,6 +59,12 @@ VCF and pedigree context. `SCHEMA` returns a validated JSON-LD Dataset object.
 `JSON.stringify`. `isStreaming` is an internal CLI formatting contract, not an
 async iterator API.
 
+One input can produce several annotations. A multi-allelic rsID, or a protein HGVS
+notation that several DNA changes explain, returns one annotation per allele, all
+with the same `originalInput`. Do not read only `annotationData[0]`: the order is
+that of Variant Recoder and has no clinical meaning. Use `variantKey` and `allele`
+to tell them apart. `variants` can also return an allele again on its `LRG_` sequence.
+
 Handle rejected promises **and** batch records containing `error`. A batch can
 retain usable results alongside failed inputs. Missing upstream annotations are
 explicit error records. For liftover, inspect `meta.liftoverMeta` for unsuccessful

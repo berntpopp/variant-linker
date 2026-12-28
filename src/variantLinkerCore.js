@@ -7,7 +7,13 @@
  */
 'use strict';
 
-const { detectInputFormat, hasTranscriptVersion, stripTranscriptVersion } = require('./core/input');
+const {
+  detectInputFormat,
+  hasTranscriptVersion,
+  stripTranscriptVersion,
+  formatVcfKey,
+  errorMessage,
+} = require('./core/input');
 const { processSingleVariant } = require('./core/singleVariant');
 const { processBatchVariants } = require('./core/batchVariants');
 const { performLiftover } = require('./core/liftover');
@@ -116,34 +122,38 @@ async function analyzeVariant(params) {
   if (params.vcfInput) {
     stepsPerformed.push(`Processing ${variants.length} variants from VCF file`);
     // VEP is called directly using the pre-formatted variants
-    const formattedVepInput = variants.map((vcfStr) => {
-      const [chrom, pos, ref, alt] = vcfStr.split('-');
-      return `${chrom} ${pos} . ${ref} ${alt} . . .`;
+    /** @type {{key: string, input: string, error?: string}[]} */
+    const requests = variants.map((key) => {
+      try {
+        return { key, input: formatVcfKey(key) };
+      } catch (error) {
+        return { key, input: key, error: errorMessage(error) };
+      }
     });
-    const vepAnnotations = await vepRegionsAnnotation(
-      formattedVepInput,
-      params.vepOptions,
-      params.cache,
-      params.proxyConfig,
-      params.requestOptions
-    );
-    // Need to associate annotations back to the original CHR-POS-REF-ALT key
+    const formattedVepInput = requests.filter(({ error }) => !error).map(({ input }) => input);
+    const vepAnnotations = formattedVepInput.length
+      ? await vepRegionsAnnotation(
+          formattedVepInput,
+          params.vepOptions,
+          params.cache,
+          params.proxyConfig,
+          params.requestOptions
+        )
+      : [];
+    // Associate annotations back to their VCF keys
     result = { annotationData: [] };
     if (Array.isArray(vepAnnotations)) {
-      alignResponses(vepAnnotations, formattedVepInput).forEach((annotation, index) => {
-        const originalKey = variants[index]; // variants contains the CHR-POS-REF-ALT keys
-        // *** Explicitly assign variantKey for VCF input path ***
-        debugDetailed(
-          `analyzeVariant (VCF Input Path): Assigning variantKey='${originalKey}' to annotation.`
-        );
+      const annotations = alignResponses(vepAnnotations, formattedVepInput);
+      // The keys come from vcfReader: CHROM-POS-REF-ALT, plus the span of a structural variant.
+      for (const { key, input, error } of requests) {
         result.annotationData.push({
-          originalInput: originalKey,
+          originalInput: key,
           inputFormat: 'VCF',
-          input: formattedVepInput[index], // VEP input format
-          variantKey: originalKey, // Use the standardized key
-          ...annotation,
+          input, // VEP input format
+          variantKey: key,
+          ...(error ? { error, transcript_consequences: [] } : annotations.shift()),
         });
-      });
+      }
     } else {
       debug('VEP did not return an array for VCF input.');
     }

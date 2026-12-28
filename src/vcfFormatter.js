@@ -118,8 +118,11 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
             alts: new Map(),
           });
         }
-        positionGroups.get(recordId)?.alts.set(entry.alt, {
-          annotations: annotationsByKey.get(key) || [],
+        const alts = positionGroups.get(recordId)?.alts;
+        // One record can hold the same symbolic ALT twice, with different lengths.
+        const sameAlt = alts?.get(entry.alt)?.annotations || [];
+        alts?.set(entry.alt, {
+          annotations: [...new Set([...sameAlt, ...(annotationsByKey.get(key) || [])])],
           originalInfo: record.INFO,
           originalQual: record.QUAL,
           originalFilter: record.FILTER,
