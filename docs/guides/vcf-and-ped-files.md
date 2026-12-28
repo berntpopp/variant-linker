@@ -23,6 +23,16 @@ variant-linker --vcf-input family.vcf --ped family.ped --calculate-inheritance -
 - **Sample Information**: Sample genotype data is preserved for inheritance analysis
 - **Metadata Handling**: VCF metadata fields are carried through the annotation process
 
+#### Structural Variants
+
+`<DEL>`, `<DUP>`, `<INV>`, `<CNV>`, `<CN0>` and their subtypes (for example `<DUP:TANDEM>`) are annotated over `POS+1` to `END`:
+
+- `END` comes from the INFO field, or from `POS + |SVLEN|` if `END` is missing. If a record has several ALTs, the `SVLEN` of each allele takes precedence over a larger shared `END`.
+- `<INS>` is annotated at the insertion point after `POS`, with or without `SVLEN`.
+- A record without a usable `END` or `SVLEN` gets an `error` and no annotation, and the CLI exits with a nonzero status.
+- `variantKey` is `CHROM-POS-REF-ALT-END`, for example `1-100-G-<DEL>-900`. Insertions of known length also append `SVLEN`: `1-100-G-<INS>-100-300`. Keys of all other variants stay `CHROM-POS-REF-ALT`.
+- The public Ensembl REST service rejects structural variants longer than 10 Mb and symbolic types such as `<TRA>` or `<CPX>`.
+
 ### VCF Output Generation
 
 Variant-Linker can generate annotated VCF files from any input type:
@@ -41,6 +51,20 @@ The `VL_CSQ` field contains pipe-delimited annotations similar to VEP's CSQ form
 ```
 Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|Existing_variation|SIFT|PolyPhen
 ```
+
+There is one entry per transcript consequence. Each transcript field describes only that
+transcript: a value VEP does not report for it (for example `HGVSp` or `SIFT` for an
+intronic transcript) stays empty.
+
+#### Inheritance Annotation Format
+
+With inheritance analysis, two more INFO fields are added. Both are `Number=A`: they hold one
+comma-separated value per ALT allele, in the order of the ALT column. `.` marks an allele without a
+call. A field is omitted when no allele has a call.
+
+- `VL_DED_INH`: the prioritized pattern, for example `VL_DED_INH=.,de_novo`
+- `VL_COMPHET`: `partners|gene`, with several partner variant keys joined by `_`, for example
+  `VL_COMPHET=.,1-300-A-C_1-400-A-C|ABCA4`
 
 #### Example VCF Output Header
 
@@ -111,7 +135,12 @@ FAM002 GRANDMOM 0 0 2 0              # Grandmother (unknown status)
 
 - **Flexible Delimiters**: Supports both tabs and spaces as column separators
 - **Comment Support**: Lines starting with '#' are treated as comments
-- **Multiple Families**: Single PED file can contain multiple family structures
+- **Multiple Families**: A PED file can contain several families, but each run analyzes one: the
+  family of the index sample (the first affected sample in the PED file that the VCF contains, or the
+  index of `--sample-map`). A warning on stderr reports other families that have genotypes. Run each
+  family separately with its own PED file.
+- **Unique Sample IDs**: A sample ID used by two families is an error, because VCF samples have no
+  family ID
 - **Relationship Validation**: Automatically validates parent-child relationships
 
 ### PED Usage Examples

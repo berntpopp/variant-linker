@@ -48,6 +48,24 @@ source/target assemblies and original/lifted identities. Annotated VCF retains t
 original input coordinates and headers; annotations may describe the target
 assembly. Use JSON when consuming detailed liftover provenance.
 
+## Upgrading from 3.x
+
+Version 4 requires Node.js 22.14 or newer, and custom scoring formulas must use the
+[restricted expression language](#scoring-and-tabular-text).
+
+Inputs that could not be annotated are now reported, not dropped. Version 3.x returned
+no `annotationData` entry when VEP did not answer for an input; version 4 returns an
+entry that keeps the input identity (`originalInput`, `variantKey`), has an empty
+`transcript_consequences` and sets `error` (for example
+`"No annotation returned for this input"`). Code that treated the presence of an entry
+as success must check `annotation.error` first:
+
+```javascript
+const annotated = result.annotationData.filter((annotation) => !annotation.error);
+```
+
+Check whether `error` is set. Do not match on the message text, which may change.
+
 ## Scoring and tabular text
 
 Scoring formulas and conditions use a **restricted expression interpreter**, with

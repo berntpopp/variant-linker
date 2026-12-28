@@ -12,19 +12,19 @@ const debug = require('debug')('variant-linker:inheritance:patternDeducer');
 const debugDetailed = require('debug')('variant-linker:detailed');
 const genotypeUtils = require('./genotypeUtils');
 const { deducePedBasedPatterns: _deducePedBasedPatterns } = require('./pedigreePatterns');
-const pedigreeUtils = require('./pedigreeUtils'); // Needed for PED X-linked checks
+const pedigreeUtils = require('./pedigreeUtils');
 
 // --- Core Deduction Logic ---
 
 /**
  * Deduces inheritance pattern for a single sample.
  * @param {Map<string, string>} genotypes - Sample ID to genotype string map.
- * @param {boolean} isXChromosome - Whether the variant is on the X chromosome.
+ * @param {'autosomal'|'X'|'Y'|'MT'} chromosomeType - How the variant position is transmitted.
  * @returns {Array<string>} Array of possible patterns
  * (e.g., ['homozygous'], ['dominant'], ['unknown']).
  * @private
  */
-function _deduceSingleSamplePattern(genotypes, isXChromosome) {
+function _deduceSingleSamplePattern(genotypes, chromosomeType) {
   debugDetailed(`--- Entering _deduceSingleSamplePattern ---`);
   if (!genotypes || genotypes.size !== 1) {
     debug('Invalid input for single sample deduction (expected 1 genotype)');
@@ -39,6 +39,13 @@ function _deduceSingleSamplePattern(genotypes, isXChromosome) {
   if (genotypeUtils.isMissing(gt)) {
     debug(`Sample ${sampleId} has missing genotype`);
     resultPatterns = ['unknown_missing_genotype'];
+  } else if (genotypeUtils.isVariant(gt) && chromosomeType === 'Y') {
+    resultPatterns = ['y_linked'];
+  } else if (genotypeUtils.isVariant(gt) && chromosomeType === 'MT') {
+    resultPatterns = ['mitochondrial'];
+  } else if (genotypeUtils.isHomAlt(gt) && chromosomeType === 'X') {
+    // Callers write a hemizygous male as 1 or 1/1, and the sex is unknown here.
+    resultPatterns = ['potential_x_linked'];
   } else if (genotypeUtils.isHomAlt(gt)) {
     debug(`Sample ${sampleId} is homozygous alt`);
     resultPatterns = ['homozygous']; // Could be recessive or dominant homozygous
@@ -47,12 +54,12 @@ function _deduceSingleSamplePattern(genotypes, isXChromosome) {
     // On X chr, het usually implies dominant (for females) or potential carrier status.
     // Simplification: report dominant, let prioritization handle X-linked specifics if sex known.
     resultPatterns = ['dominant'];
-    if (isXChromosome) {
+    if (chromosomeType === 'X') {
       // Could refine if sex is known, but usually isn't in single sample context
       resultPatterns.push('potential_x_linked');
     }
   } else if (genotypeUtils.isVariant(gt)) {
-    resultPatterns = isXChromosome ? ['potential_x_linked'] : ['unknown_ploidy'];
+    resultPatterns = chromosomeType === 'X' ? ['potential_x_linked'] : ['unknown_ploidy'];
   } else if (genotypeUtils.isRef(gt)) {
     debug(`Sample ${sampleId} is homozygous ref`);
     resultPatterns = ['reference'];
@@ -65,17 +72,48 @@ function _deduceSingleSamplePattern(genotypes, isXChromosome) {
 }
 
 /**
- * Deduces inheritance pattern using specified trio samples.
- * @param {Map<string, string>} genotypes - Map of sampleId to genotype string for trio members.
- * @param {import('../dataTypes').SampleMap} sampleMap - Object mapping roles ('index', 'mother', 'father') to sample IDs.
- * @param {boolean} isXChromosome - Whether the variant is on the X chromosome.
- * @param {import('../dataTypes').Pedigree|null} pedigreeData - Optional pedigree data for sex checks on X.
+ * Deduces patterns for an index variant on non-pseudoautosomal X or Y, or on mtDNA, from the
+ * parent who can transmit it. A trio map holds no sex, so only a haploid X call implies a male.
+ * @param {string|undefined} indexGT - Index genotype, which carries the variant.
+ * @param {string|undefined} motherGT - Mother genotype.
+ * @param {string|undefined} fatherGT - Father genotype.
+ * @param {'X'|'Y'|'MT'} chromosomeType - How the variant position is transmitted.
  * @returns {Array<string>} Array of possible patterns.
  * @private
  */
-function _deduceTrioPatterns(genotypes, sampleMap, isXChromosome, pedigreeData) {
+function _deduceNonAutosomalTrio(indexGT, motherGT, fatherGT, chromosomeType) {
+  const { isHet, isMissing, isRef, isVariant } = genotypeUtils;
+  if (chromosomeType === 'Y') return [isRef(fatherGT) ? 'de_novo' : 'y_linked'];
+  if (chromosomeType === 'MT') return [isRef(motherGT) ? 'de_novo' : 'mitochondrial'];
+
+  if (isHet(indexGT)) {
+    if (isVariant(motherGT) && isRef(fatherGT)) {
+      return ['x_linked_recessive_possible', 'x_linked_dominant'];
+    }
+    if (isVariant(motherGT) || isVariant(fatherGT)) return ['x_linked_dominant'];
+    if (isRef(motherGT) && isRef(fatherGT)) return ['de_novo'];
+    if (isRef(motherGT) || isRef(fatherGT)) return ['de_novo_candidate'];
+    return ['unknown_with_missing_data'];
+  }
+
+  // Hemizygous male, or 1/1 in a sample of unknown sex: the mother is informative either way.
+  if (isVariant(motherGT)) return ['x_linked_recessive_possible', 'x_linked_dominant_possible'];
+  if (isMissing(motherGT)) return ['potential_x_linked'];
+  const isHaploid = genotypeUtils.parseGenotype(indexGT).alleles.length === 1;
+  return [isHaploid || isRef(fatherGT) ? 'de_novo' : 'de_novo_candidate'];
+}
+
+/**
+ * Deduces inheritance pattern using specified trio samples.
+ * @param {Map<string, string>} genotypes - Map of sampleId to genotype string for trio members.
+ * @param {import('../dataTypes').SampleMap} sampleMap - Object mapping roles ('index', 'mother', 'father') to sample IDs.
+ * @param {'autosomal'|'X'|'Y'|'MT'} chromosomeType - How the variant position is transmitted.
+ * @returns {Array<string>} Array of possible patterns.
+ * @private
+ */
+function _deduceTrioPatterns(genotypes, sampleMap, chromosomeType) {
   debugDetailed(`--- Entering _deduceTrioPatterns ---`);
-  debugDetailed(`  Args: sampleMap=${JSON.stringify(sampleMap)}, isX=${isXChromosome}`);
+  debugDetailed(`  Args: sampleMap=${JSON.stringify(sampleMap)}, type=${chromosomeType}`);
 
   const { index, mother, father } = sampleMap;
 
@@ -106,6 +144,10 @@ function _deduceTrioPatterns(genotypes, sampleMap, isXChromosome, pedigreeData) 
   if (hasMissingData) {
     debug('Cannot determine pattern reliably due to missing genotype(s) in trio');
     // Determine specific missing pattern later based on index GT if possible
+  }
+
+  if (chromosomeType !== 'autosomal' && genotypeUtils.isVariant(indexGT)) {
+    return _deduceNonAutosomalTrio(indexGT, motherGT, fatherGT, chromosomeType);
   }
 
   const patterns = [];
@@ -180,65 +222,7 @@ function _deduceTrioPatterns(genotypes, sampleMap, isXChromosome, pedigreeData) 
     }
   }
 
-  // 4. X-Linked Checks (only if on X chromosome)
-  if (isXChromosome) {
-    // Determine index sex if possible (pedigreeData needed for this)
-    const indexIsMale = pedigreeData ? pedigreeUtils.isMale(index, pedigreeData) : undefined;
-
-    // X-linked Recessive: Affected male (homAlt/het) from carrier mother (het/homAlt) & ref father
-    // Affected female (homAlt) from carrier mother (het/homAlt) & affected father (homAlt/het)
-    if (genotypeUtils.isVariant(indexGT)) {
-      // Check if index has variant first
-      // Case 1: Male index (assuming hemizygous variant call maps to isVariant)
-      if (indexIsMale === true) {
-        if (genotypeUtils.isVariant(motherGT) && isFatherRef) {
-          debug('Pattern matches X-linked recessive (male index, mother carrier, father ref)');
-          patterns.push('x_linked_recessive');
-        } else if (genotypeUtils.isVariant(motherGT) && isFatherMissing) {
-          debug(
-            'Pattern possibly matches X-linked recessive (male index, mother carrier, father missing)'
-          );
-          patterns.push('x_linked_recessive_possible'); // Changed name
-        }
-      }
-      // Case 2: Female index (must be HomAlt)
-      else if (indexIsMale === false && genotypeUtils.isHomAlt(indexGT)) {
-        if (genotypeUtils.isVariant(motherGT) && genotypeUtils.isVariant(fatherGT)) {
-          debug(
-            'Pattern matches X-linked recessive (female index, mother carrier, father affected)'
-          );
-          patterns.push('x_linked_recessive');
-        }
-      }
-      // Case 3: Sex unknown, but pattern fits male case (most common scenario)
-      else if (indexIsMale === undefined) {
-        if (genotypeUtils.isVariant(motherGT) && isFatherRef) {
-          debug('Pattern potentially matches X-linked recessive (sex unknown, fits male pattern)');
-          patterns.push('x_linked_recessive_possible'); // Changed name
-        }
-      }
-    }
-
-    // X-linked Dominant: Affected index (het/homAlt) from affected parent
-    if (genotypeUtils.isVariant(indexGT)) {
-      // Transmission from mother (het/homAlt)
-      if (genotypeUtils.isVariant(motherGT)) {
-        debug('Pattern matches X-linked dominant (maternal transmission)');
-        patterns.push('x_linked_dominant'); // Add specific pattern
-      }
-      // Transmission from father (het/homAlt) - only to daughters
-      if (genotypeUtils.isVariant(fatherGT) && indexIsMale === false) {
-        debug('Pattern matches X-linked dominant (paternal transmission to daughter)');
-        patterns.push('x_linked_dominant'); // Add specific pattern
-      } else if (genotypeUtils.isVariant(fatherGT) && indexIsMale === true) {
-        // This contradicts X-linked dominant (father->son)
-        debug('Pattern contradicts X-linked dominant (father cannot transmit to son)');
-        // This might indicate non-mendelian or other issues, don't add XLD pattern here
-      }
-    }
-  }
-
-  // 5. Final check and fallback patterns
+  // 4. Final check and fallback patterns
   if (patterns.length === 0) {
     if (isIndexVariant) {
       if (hasMissingData) {
@@ -271,11 +255,11 @@ function _deduceTrioPatterns(genotypes, sampleMap, isXChromosome, pedigreeData) 
 /**
  * Deduces inheritance pattern using default trio assumptions (first 3 samples from VCF).
  * @param {Map<string, string>} genotypes - Map of sampleId to genotype string (at least 3 entries).
- * @param {boolean} isXChromosome - Whether the variant is on the X chromosome.
+ * @param {'autosomal'|'X'|'Y'|'MT'} chromosomeType - How the variant position is transmitted.
  * @returns {Array<string>} Array of possible patterns.
  * @private
  */
-function _deduceDefaultTrioPatterns(genotypes, isXChromosome) {
+function _deduceDefaultTrioPatterns(genotypes, chromosomeType) {
   debugDetailed(`--- Entering _deduceDefaultTrioPatterns ---`);
   const samples = Array.from(genotypes.keys());
   if (!samples || samples.length < 3) {
@@ -285,7 +269,7 @@ function _deduceDefaultTrioPatterns(genotypes, isXChromosome) {
     if (samples.length > 0) {
       singleSampleGenotypes.set(samples[0], genotypes.get(samples[0]));
     }
-    const result = _deduceSingleSamplePattern(singleSampleGenotypes, isXChromosome);
+    const result = _deduceSingleSamplePattern(singleSampleGenotypes, chromosomeType);
     debugDetailed(
       `--- Exiting _deduceDefaultTrioPatterns via fallback. Result: ${JSON.stringify(result)} ---`
     );
@@ -302,8 +286,8 @@ function _deduceDefaultTrioPatterns(genotypes, isXChromosome) {
   debugDetailed(
     `Default trio: Index=${sampleMap.index}, M=${sampleMap.mother}, F=${sampleMap.father}`
   );
-  // Call the specific trio deduction logic, passing null for pedigreeData
-  const result = _deduceTrioPatterns(genotypes, sampleMap, isXChromosome, null);
+  // Call the specific trio deduction logic
+  const result = _deduceTrioPatterns(genotypes, sampleMap, chromosomeType);
   debugDetailed(`--- Exiting _deduceDefaultTrioPatterns. Result: ${JSON.stringify(result)} ---`);
   return result;
 }
@@ -316,8 +300,8 @@ function _deduceDefaultTrioPatterns(genotypes, isXChromosome) {
  * @param {import('../dataTypes').Pedigree|null} pedigreeData - Parsed pedigree data (optional).
  * @param {import('../dataTypes').SampleMap|null} sampleMap - Manual mapping of sample roles
  * ('index', 'mother', 'father') (optional).
- * @param {Object} variantInfo - Information about the variant (e.g., { chrom: 'X' }).
- * @param {string} variantInfo.chrom - Chromosome name (e.g., 'X', '1', 'chrX').
+ * @param {{chrom: string, pos?: number|string, assembly?: unknown}} variantInfo - Position of the
+ * variant. pos and assembly (GRCh37 or GRCh38) identify the pseudoautosomal regions.
  * @returns {Array<string>} Array of possible inheritance patterns
  * (e.g., ['autosomal_dominant', 'de_novo']).
  */
@@ -338,11 +322,7 @@ function deduceInheritancePatterns(genotypes, pedigreeData, sampleMap, variantIn
     return ['unknown_missing_genotypes'];
   }
 
-  // Determine chromosome type
-  const { chrom } = variantInfo || {};
-  // Ensure chrom is treated case-insensitively and handles 'chr' prefix
-  const normalizedChrom = typeof chrom === 'string' ? chrom.toUpperCase().replace(/^CHR/, '') : '';
-  const isXChromosome = normalizedChrom === 'X';
+  const chromosomeType = pedigreeUtils.getChromosomeType(variantInfo);
 
   // --- Mode Selection ---
   const hasPedigree = pedigreeData && pedigreeData.size > 0;
@@ -354,16 +334,15 @@ function deduceInheritancePatterns(genotypes, pedigreeData, sampleMap, variantIn
   if (hasPedigree) {
     // Use PED mode if pedigree data is provided (most informative)
     debugDetailed('  Mode Selected: PED-based');
-    patterns = _deducePedBasedPatterns(genotypes, pedigreeData, isXChromosome);
+    patterns = _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType);
   } else if (hasTrioMap && sampleCount >= 3) {
     // Use explicit Trio mode if sampleMap is valid and enough genotypes exist
     debugDetailed('  Mode Selected: Trio (Explicit Sample Map)');
-    // Pass pedigreeData=null as we rely on the map, not full PED structure here
-    patterns = _deduceTrioPatterns(genotypes, sampleMap, isXChromosome, null);
+    patterns = _deduceTrioPatterns(genotypes, sampleMap, chromosomeType);
   } else if (sampleCount >= 3) {
     // Use default Trio mode if >= 3 genotypes and no PED or explicit map
     debugDetailed('  Mode Selected: Trio (Default Assumption)');
-    patterns = _deduceDefaultTrioPatterns(genotypes, isXChromosome);
+    patterns = _deduceDefaultTrioPatterns(genotypes, chromosomeType);
   } else if (sampleCount > 0) {
     // Use Single Sample mode if only 1 or 2 genotypes
     debugDetailed('  Mode Selected: Single Sample');
@@ -371,7 +350,7 @@ function deduceInheritancePatterns(genotypes, pedigreeData, sampleMap, variantIn
     const singleSampleGenotypes = new Map();
     const firstSampleId = Array.from(genotypes.keys())[0];
     singleSampleGenotypes.set(firstSampleId, genotypes.get(firstSampleId));
-    patterns = _deduceSingleSamplePattern(singleSampleGenotypes, isXChromosome);
+    patterns = _deduceSingleSamplePattern(singleSampleGenotypes, chromosomeType);
   } else {
     // Should have been caught earlier, but safe fallback
     debugDetailed('  Mode Selected: Unknown (No samples)');

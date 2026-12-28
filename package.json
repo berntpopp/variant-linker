@@ -1,6 +1,6 @@
 {
   "name": "variant-linker",
-  "version": "4.0.1",
+  "version": "4.1.0",
   "description": "CLI for Ensembl VEP and Variant Recoder",
   "main": "src/index.js",
   "bin": {

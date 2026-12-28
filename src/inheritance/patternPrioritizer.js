@@ -25,6 +25,8 @@ const DEFAULT_PRIORITY_ORDER = [
   'compound_heterozygous_possible_no_pedigree',
   'autosomal_dominant', // AD often less stringent than recessive
   'x_linked_dominant',
+  'y_linked',
+  'mitochondrial',
   'autosomal_recessive_possible', // (Trio missing parent)
   'x_linked_recessive_possible', // (Trio missing parent or unknown sex)
 

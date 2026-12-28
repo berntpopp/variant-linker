@@ -137,6 +137,11 @@ Specify default values when data is missing:
 "transcript_consequences.*.cadd_phred": "max:cadd_phred_variant|default:7.226"
 ```
 
+Defaults apply only to variants that VEP annotated, including intergenic variants
+without transcript consequences. A failed annotation (a record with `error`) gets no
+score: the score fields are absent in JSON and empty in CSV/TSV, and numeric filters
+(`gt`, `gte`, `lt`, `lte`) on a score do not match it.
+
 ### Path Expressions
 
 Use JSONPath-like expressions to access nested data:

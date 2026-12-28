@@ -60,6 +60,35 @@ describe('Core acquisition identity and accounting', () => {
       inputs
     );
   });
+  it('returns one annotation per allele of a single identifier, as batch does', async () => {
+    const recoded = (input) => ({
+      A: { input, vcf_string: ['1-100-C-A', 'LRG_1-5-G-T'] },
+      T: { input, vcf_string: ['LRG_1-5-G-A', '1-100-C-T'] },
+    });
+    const allelic = {
+      ...dependencies,
+      variantRecoder: async (input) => [recoded(input)],
+      variantRecoderPost: async (inputs) => inputs.map(recoded),
+    };
+    const single = await processSingleVariant('rs1', {}, allelic);
+    assert.deepEqual(
+      single.annotationData.map(({ originalInput, variantKey, allele }) => [
+        originalInput,
+        variantKey,
+        allele,
+      ]),
+      [
+        ['rs1', '1-100-C-A', 'A'],
+        ['rs1', '1-100-C-T', 'T'],
+      ]
+    );
+    // Batch also reports each allele on its LRG sequence.
+    const batch = await processBatchVariants(['rs1'], {}, allelic);
+    assert.deepEqual(
+      single.annotationData,
+      batch.annotationData.filter(({ variantKey }) => !variantKey.startsWith('LRG_'))
+    );
+  });
   it('prevents response metadata from overwriting validated identities', async () => {
     const result = await processSingleVariant(
       'chr1-100-A-C',
@@ -227,6 +256,43 @@ describe('Core acquisition identity and accounting', () => {
     assert.match(result.annotationData[2].error, /No variant/);
   });
 
+  it('orders the alleles of one input the same way every time', () => {
+    const { recodedVariants } = require('../src/core/input');
+    const alleles = { T: { vcf_string: ['1-9-A-T'] }, C: { vcf_string: ['1-9-A-C'] } };
+    assert.deepEqual(
+      recodedVariants(alleles, 'rs1').map(({ standardKey, allele }) => [standardKey, allele]),
+      [
+        ['1-9-A-C', 'C'],
+        ['1-9-A-T', 'T'],
+      ]
+    );
+  });
+  it('sends rsIDs, HGVS and SPDI to the recoder in separate requests', async () => {
+    // Ensembl reads a whole POST in the format of its first ID, which moved HGVS to another gene.
+    const recoder = sinon
+      .stub()
+      .callsFake(async (ids) =>
+        ids.map((input) => ({ A: { input, vcf_string: ['1-100-A-C', 'LRG_1-5-A-C'] } }))
+      );
+    const variants = ['rs1', 'NM_1.1:c.1A>C', 'rs2', 'NC_1.1:9:A:C'];
+    const result = await processBatchVariants(
+      variants,
+      {},
+      {
+        variantRecoderPost: recoder,
+        vepRegionsAnnotation: async (ids) => ids.map((input) => ({ input })),
+      }
+    );
+    assert.deepEqual(
+      recoder.args.map(([ids]) => ids),
+      [['rs1', 'rs2'], ['NM_1.1:c.1A>C'], ['NC_1.1:9:A:C']]
+    );
+    // One result per allele: the LRG copy of the same allele is dropped.
+    assert.deepEqual(
+      result.annotationData.map(({ originalInput, variantKey }) => [originalInput, variantKey]),
+      variants.map((variant) => [variant, '1-100-A-C'])
+    );
+  });
   it('annotates distinct recoder alleles once and keeps their association', async () => {
     const result = await processBatchVariants(
       ['rs1'],

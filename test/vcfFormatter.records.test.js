@@ -291,7 +291,9 @@ describe('vcfFormatter', () => {
             vcfString: '1-100-A-T',
             allele_string: 'A/T',
             most_severe_consequence: 'missense',
-            transcript_consequences: [{ impact: 'MODERATE', gene_symbol: 'GENE1' }],
+            transcript_consequences: [
+              { consequence_terms: ['missense'], impact: 'MODERATE', gene_symbol: 'GENE1' },
+            ],
           },
         ];
         const mockVcfRecordMap = new Map([
@@ -339,7 +341,9 @@ describe('vcfFormatter', () => {
             vcfString: '1-100-A-T',
             allele_string: 'A/T',
             most_severe_consequence: 'missense',
-            transcript_consequences: [{ impact: 'MODERATE', gene_symbol: 'GENE1' }],
+            transcript_consequences: [
+              { consequence_terms: ['missense'], impact: 'MODERATE', gene_symbol: 'GENE1' },
+            ],
           },
         ];
         const mockVcfRecordMap = new Map([
