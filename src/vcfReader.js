@@ -7,6 +7,22 @@ const { projectGenotype } = require('./inheritance/genotypeUtils');
 
 /** @typedef {ReturnType<InstanceType<typeof VCF>['parseLine']>} ParsedRecord */
 /**
+ * Original VCF columns, projected field by field from the parser record. @gmod/vcf 7 returns a
+ * `Variant` class instance whose own properties include scanner state (the raw line, its sample
+ * offsets and the header's FORMAT metadata), so a spread would leak parser internals to callers
+ * and drop the prototype accessors. Projection keeps the published record shape stable.
+ * @typedef {object} OriginalRecord
+ * @property {string} CHROM
+ * @property {number} POS
+ * @property {string[]|undefined} ID
+ * @property {string} REF
+ * @property {string[]|undefined} ALT
+ * @property {number|undefined} QUAL
+ * @property {string|string[]|undefined} FILTER
+ * @property {ParsedRecord['INFO']} INFO
+ * @property {string|undefined} FORMAT
+ */
+/**
  * @typedef {object} VcfEntry
  * @property {string} key Canonical annotation identity (not original row identity).
  * @property {string} chrom
@@ -16,7 +32,7 @@ const { projectGenotype } = require('./inheritance/genotypeUtils');
  * @property {number} altIndex One-based ALT position; zero for reference-only passthrough records.
  * @property {string} originalRecordId Stable source line identity.
  * @property {string} originalLine Exact fields without line terminator.
- * @property {ParsedRecord & {CHROM:string, REF:string}} originalRecord
+ * @property {OriginalRecord} originalRecord
  * @property {Map<string,string>} genotypes Target ALT presence, preserving ploidy/phase/missingness.
  * @property {Map<string,string>} originalGenotypes Original unprojected GT.
  * @property {VcfEntry[]} [records] Additional occurrences including the first row.
@@ -41,7 +57,18 @@ function parseEntries(parser, line, recordId, samples) {
   if (!record?.CHROM || !record.POS || !record.REF)
     throw new Error(`Invalid VCF record at ${recordId}`);
   const { CHROM: chrom, POS: pos, REF: ref } = record;
-  const originalRecord = { ...record, CHROM: chrom, REF: ref };
+  /** @type {OriginalRecord} */
+  const originalRecord = {
+    CHROM: chrom,
+    POS: pos,
+    ID: record.ID,
+    REF: ref,
+    ALT: record.ALT,
+    QUAL: record.QUAL,
+    FILTER: record.FILTER,
+    INFO: record.INFO,
+    FORMAT: record.FORMAT,
+  };
   const columns = line.split('\t');
   const gtIndex = (columns[8] || '').split(':').indexOf('GT');
   const originalGenotypes = new Map(

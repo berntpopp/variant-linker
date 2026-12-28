@@ -464,7 +464,11 @@ function applyScoring(annotationData, scoringConfig) {
     });
 
     // Transcript-level formulas with individual transcript context
-    if (Array.isArray(annotation.transcript_consequences)) {
+    if (Array.isArray(annotation.transcript_consequences) && transcriptLevel.length > 0) {
+      // Transcript objects are shared with the API cache; score copies.
+      annotation.transcript_consequences = annotation.transcript_consequences.map((transcript) => ({
+        ...transcript,
+      }));
       annotation.transcript_consequences.forEach((transcript) => {
         const transcriptVariables = _extractTranscriptVariables(
           transcript,

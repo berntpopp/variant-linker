@@ -13,6 +13,7 @@ const { emptyVcfResult } = require('./emptyVcfResult');
 /** @param {string[]} chunk @param {boolean} isFirstChunk
  * @param {import('../analysisTypes').StreamParams} params */
 async function processAndOutputChunk(chunk, isFirstChunk, params) {
+  /** @type {string|{header:string,data:string}} */
   let formatted;
   try {
     const result = chunk.length
@@ -26,11 +27,13 @@ async function processAndOutputChunk(chunk, isFirstChunk, params) {
         })
       : emptyVcfResult(params);
     if (typeof result === 'string') throw new Error('Unexpected serialized analysis result');
-    formatted = filterAndFormatResults(
-      result,
-      params.filter ? JSON.parse(params.filter) : null,
-      params.output,
-      params
+    formatted = /** @type {string|{header:string,data:string}} */ (
+      filterAndFormatResults(
+        result,
+        params.filter ? JSON.parse(params.filter) : null,
+        params.output,
+        params
+      )
     );
     if (result.annotationData?.some((annotation) => annotation.error)) {
       params.streamState.failed += result.annotationData.filter(

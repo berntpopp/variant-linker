@@ -128,6 +128,9 @@ mappings fail explicitly. JSON metadata records original/lifted coordinates.
 Source VCF coordinates stay in their original assembly, while annotations may
 refer to the target assembly. CLI `hg19tohg38` requires coordinate or VCF input.
 
+A configuration file may also name the assembly `GRCh37` or `GRCh38`. Any other
+name, such as `b37` or `GRCh37.p13`, is an error rather than a fallback to `hg38`.
+
 Advanced per-fetch budgets can be supplied in `--config config.json`:
 
 ```json

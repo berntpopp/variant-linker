@@ -6,6 +6,7 @@ const { processBatchVariants } = require('../src/core/batchVariants');
 const { processSingleVariant } = require('../src/core/singleVariant');
 const { alignResponses } = require('../src/core/responseMatching');
 const { performLiftover } = require('../src/core/liftover');
+const { analyzeVariant } = require('../src/variantLinkerCore');
 
 describe('Core acquisition identity and accounting', () => {
   afterEach(() => sinon.restore());
@@ -108,6 +109,85 @@ describe('Core acquisition identity and accounting', () => {
     assert.equal(result.originalToLiftedMap['2-200-T-G'], '1-100-A-C');
     assert.equal(result.liftoverMeta['1-100-A-C'].targetAssembly, 'GRCh38');
     assert.equal(result.liftoverMeta.rs1.status, 'error');
+  });
+
+  /** Lift position n on chromosome 1 to n + 1000 and annotate every submitted line. */
+  function stubLiftoverTransport() {
+    const get = sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (!url.includes('/map/')) return { data: { seq: 'A' } };
+      const position = Number(url.match(/1:(\d+)-/)[1]);
+      const region = { seq_region_name: '1', strand: 1 };
+      return {
+        data: {
+          mappings: [
+            {
+              original: { ...region, start: position, end: position },
+              mapped: { ...region, start: position + 1000, end: position + 1000 },
+            },
+          ],
+        },
+      };
+    });
+    const post = sinon
+      .stub(axios, 'post')
+      .callsFake(async (_url, body) => ({ data: body.variants.map((input) => ({ input })) }));
+    return { get, post };
+  }
+
+  it('sends every hg19tohg38 request through the configured proxy', async () => {
+    const { get, post } = stubLiftoverTransport();
+    const proxyConfig = { protocol: 'http', host: 'proxy.test', port: 3128 };
+    const result = await analyzeVariant({
+      variants: ['1-100-A-C'],
+      assembly: 'hg19tohg38',
+      proxyConfig,
+    });
+    assert.equal(result.annotationData[0].variantKey, '1-1100-A-C');
+    assert.equal(get.callCount, 2);
+    assert.match(get.firstCall.args[0], /grch37/);
+    assert.equal(new URL(get.secondCall.args[0]).origin, 'https://rest.ensembl.org');
+    assert.equal(new URL(post.firstCall.args[0]).origin, 'https://rest.ensembl.org');
+    assert.deepEqual(
+      [...get.args, ...post.args].map((args) => args.at(-1).proxy),
+      [proxyConfig, proxyConfig, proxyConfig]
+    );
+  });
+
+  it('enumerates the liftover map once however many VCF records need genotypes', async () => {
+    stubLiftoverTransport();
+    const variants = ['1-100-A-C', '1-200-A-C', '1-300-A-C'];
+    const entries = sinon.spy(Object, 'entries');
+    const result = await analyzeVariant({
+      variants,
+      vcfInput: true,
+      assembly: 'hg19tohg38',
+      calculateInheritance: true,
+      vcfRecordMap: new Map(
+        variants.map((key) => [key, { genotypes: new Map([['child', '0/1']]) }])
+      ),
+    });
+    const scans = entries.args.filter(([value]) => value?.['1-1100-A-C'] === '1-100-A-C');
+    entries.restore();
+    assert.equal(scans.length, 1);
+    for (const annotation of result.annotationData)
+      assert.notEqual(
+        annotation.deducedInheritancePattern.prioritizedPattern,
+        'unknown_not_processed'
+      );
+  });
+
+  it('keeps finished results when one variant of a library batch is empty', async () => {
+    sinon.stub(axios, 'post').callsFake(async (_url, body) => ({
+      data: body.ids
+        ? body.ids.map((input) => ({ A: { input, vcf_string: ['1-100-A-C'] } }))
+        : body.variants.map((input) => ({ input })),
+    }));
+    const result = await analyzeVariant({ variants: ['1-100-A-C', ''] });
+    assert.equal(result.annotationData[0].variantKey, '1-100-A-C');
+    assert.match(result.annotationData[1].error, /No variant/);
+    assert.equal(result.meta.recoderCalled, false);
+    const recoded = await analyzeVariant({ variants: ['1-100-A-C', 'rs1'] });
+    assert.equal(recoded.meta.recoderCalled, true);
   });
 
   it('retries transcript versions without mutating caller options', async () => {

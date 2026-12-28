@@ -5,7 +5,7 @@ const expect = chai.expect;
 const sinon = require('sinon');
 const fs = require('fs');
 const path = require('path');
-const { readVariantsFromVcf } = require('../src/vcfReader');
+const { readVariantsFromVcf, parseVcfText } = require('../src/vcfReader');
 
 describe('VCF Reader', () => {
   let sandbox;
@@ -121,5 +121,46 @@ describe('VCF Reader', () => {
     } catch (error) {
       expect(error.message).to.include('VCF file not found');
     }
+  });
+});
+
+describe('VCF Reader original record contract', () => {
+  // Reference-only and flag/escape cases exercise the fields the VCF serializer reads back.
+  const vcfText = [
+    '##fileformat=VCFv4.2',
+    '##INFO=<ID=DP,Number=1,Type=Integer,Description="Total Depth">',
+    '##INFO=<ID=DB,Number=0,Type=Flag,Description="dbSNP membership">',
+    '##INFO=<ID=STR,Number=.,Type=String,Description="Free text">',
+    '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+    '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1',
+    'chr1\t100\trs1;rs2\tA\tG\t29.5\tPASS\tDP=14;DB;STR=a%3Ab\tGT\t0|1',
+    '',
+  ].join('\n');
+
+  /** The fields the formatter and public typedef contract on; parser internals are excluded. */
+  const columnFields = ['ALT', 'CHROM', 'FILTER', 'FORMAT', 'ID', 'INFO', 'POS', 'QUAL', 'REF'];
+
+  it('carries exactly the VCF column fields, without parser internals', () => {
+    const { vcfRecordMap } = parseVcfText(vcfText);
+    const entry = vcfRecordMap.get('chr1-100-A-G');
+    expect(entry).to.be.an('object');
+    expect(Object.keys(entry.originalRecord).sort()).to.deep.equal(columnFields);
+    expect(Object.getPrototypeOf(entry.originalRecord)).to.equal(Object.prototype);
+  });
+
+  it('preserves the parsed column values', () => {
+    const { vcfRecordMap } = parseVcfText(vcfText);
+    const record = vcfRecordMap.get('chr1-100-A-G').originalRecord;
+    expect(record.CHROM).to.equal('chr1');
+    expect(record.POS).to.equal(100);
+    expect(record.ID).to.deep.equal(['rs1', 'rs2']);
+    expect(record.REF).to.equal('A');
+    expect(record.ALT).to.deep.equal(['G']);
+    expect(record.QUAL).to.equal(29.5);
+    expect(record.FILTER).to.equal('PASS');
+    expect(record.FORMAT).to.equal('GT');
+    expect(record.INFO.DP).to.deep.equal([14]);
+    expect(record.INFO.DB).to.equal(true);
+    expect(record.INFO.STR).to.deep.equal(['a:b']);
   });
 });

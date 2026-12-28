@@ -9,6 +9,7 @@
 
 const path = require('path');
 const debug = require('debug')('variant-linker:feature-annotator');
+const { normalizeChrom } = require('./features/data');
 
 /**
  * Annotates variants with overlap information from user-provided features.
@@ -35,7 +36,7 @@ function annotateOverlaps(annotationData, features) {
 
     // 1. Region Overlap Check
     if (featuresByChrom && annotation.seq_region_name && annotation.start && annotation.end) {
-      const chrom = String(annotation.seq_region_name).replace(/^chr/i, ''); // Normalize chromosome name
+      const chrom = normalizeChrom(annotation.seq_region_name);
       const start = Number(annotation.start);
       const end = Number(annotation.end);
 

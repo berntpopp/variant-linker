@@ -19,7 +19,7 @@ Use Node >=22.14. Install committed dependency trees with `npm ci` and
 
 `npm run verify` runs the same gates as CI: lint, formatting, strict source types,
 physical line limits, offline tests with coverage, browser build, package smoke checks,
-documentation build and complete root/docs dependency audits. Run `npm run verify:static` for parallel static gates; use
+documentation build and complete root/docs dependency audits (the only exceptions are dated, expiring entries in scripts/audit.cjs). Run `npm run verify:static` for parallel static gates; use
 `npm run test:focus -- test/example.test.js` for one offline suite. Content caches
 and incremental types live under node_modules/.cache; npm ci clears them.
 

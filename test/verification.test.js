@@ -25,7 +25,7 @@ describe('Local verification orchestration', () => {
       'run test:coverage',
       'run docs:build',
       'run test:package',
-      'audit --audit-level=moderate',
+      'run audit:root',
       '--prefix docs audit --audit-level=moderate',
     ]) {
       assert.ok(completed.includes(check), check);

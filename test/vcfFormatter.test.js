@@ -7,6 +7,7 @@
 
 const { expect } = require('chai');
 const { formatAnnotationsToVcf } = require('../src/vcfFormatter');
+const { vlCsqFormat } = require('../src/output/vcfFields');
 // Assuming dataExtractor provides the definition, or mock it here
 // const { defaultColumnConfig } = require('../src/dataExtractor'); // If needed
 
@@ -176,6 +177,32 @@ describe('vcfFormatter', () => {
     });
 
     describe('VL_CSQ Tag Handling Tests', () => {
+      it('should declare exactly the fields it writes when generating a default header', () => {
+        const output = formatAnnotationsToVcf(
+          [
+            {
+              vcfString: '1-100-A-G',
+              existing_variation: ['rs1'],
+              transcript_consequences: [
+                { sift_prediction: 'deleterious', polyphen_prediction: 'benign' },
+              ],
+            },
+          ],
+          undefined,
+          undefined,
+          vlCsqFormat
+        );
+        const fields = findHeaderLine(output, 'ID=VL_CSQ')
+          .match(/Format: ([^"]*)/)[1]
+          .split('|');
+        const values = output.match(/VL_CSQ=([^;\n]*)/)[1].split('|');
+        expect(fields).to.deep.equal(vlCsqFormat);
+        expect(values).to.have.length(fields.length);
+        expect(values[fields.indexOf('Existing_variation')]).to.equal('rs1');
+        expect(values[fields.indexOf('SIFT')]).to.equal('deleterious');
+        expect(values[fields.indexOf('PolyPhen')]).to.equal('benign');
+      });
+
       it('should omit VL_CSQ tag when no consequences', () => {
         const mockAnnotationData = [
           {

@@ -155,8 +155,8 @@ Use JSONPath-like expressions to access nested data:
     "transcript_consequences.*.consequence_terms": "unique:consequence_terms_variant|default:0",
     "transcript_consequences.*.cadd_phred": "max:cadd_phred_variant|default:7.226",
     "transcript_consequences.*.impact": "unique:impact_variant|default:LOW",
-    "colocated_variants.0.frequencies.*.gnomade": "gnomade_variant|default:1.626e-05",
-    "colocated_variants.0.frequencies.*.gnomadg": "gnomadg_variant|default:5.256e-05"
+    "colocated_variants.0.frequencies.*.gnomade": "gnomade_variant|default:0",
+    "colocated_variants.0.frequencies.*.gnomadg": "gnomadg_variant|default:0"
   }
 }
 ```

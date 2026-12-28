@@ -37,25 +37,22 @@ function _prepareVcfHeader(originalHeaderLines, vlCsqFormatFields) {
     finalVcfHeaderLines.unshift('##fileformat=VCFv4.2');
   }
 
-  // Check if INFO header already exists for VL_CSQ in the final header lines
-  const hasVlCsqHeader = finalVcfHeaderLines.some((line) => line.includes('ID=VL_CSQ'));
+  // The definition must describe the values written below, so replace any carried in from the input.
+  finalVcfHeaderLines = finalVcfHeaderLines.filter(
+    (line) => !/^##INFO=<(?:.*,)?ID=VL_CSQ[,>]/.test(line)
+  );
+  const infoFieldDescBase = '##INFO=<ID=VL_CSQ,Number=.,Type=String,Description=';
+  const infoFieldDescDesc = '"VariantLinker Consequence Annotation using VEP/Custom. ';
+  const infoFieldDescFormat = `Format: ${vlCsqFormatFields.join('|')}">`;
+  const infoFieldDescription = infoFieldDescBase + infoFieldDescDesc + infoFieldDescFormat;
 
-  // Add VL_CSQ INFO header if not present
-  if (!hasVlCsqHeader) {
-    const infoFieldDescBase = '##INFO=<ID=VL_CSQ,Number=.,Type=String,Description=';
-    const infoFieldDescDesc = '"VariantLinker Consequence Annotation using VEP/Custom. ';
-    const infoFieldDescFormat = `Format: ${vlCsqFormatFields.join('|')}">`;
-    const infoFieldDescription = infoFieldDescBase + infoFieldDescDesc + infoFieldDescFormat;
-
-    const chromLineIdx = finalVcfHeaderLines.findIndex((line) => line.startsWith('#CHROM'));
-    if (chromLineIdx >= 0) {
-      finalVcfHeaderLines.splice(chromLineIdx, 0, infoFieldDescription);
-    } else {
-      // If #CHROM is missing (shouldn't happen with default header), add at the end before data
-      finalVcfHeaderLines.push(infoFieldDescription);
-      finalVcfHeaderLines.push('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO'); // Add #CHROM line if missing
-    }
-    debugOutput('Added missing VL_CSQ header line.');
+  const vlCsqChromLineIdx = finalVcfHeaderLines.findIndex((line) => line.startsWith('#CHROM'));
+  if (vlCsqChromLineIdx >= 0) {
+    finalVcfHeaderLines.splice(vlCsqChromLineIdx, 0, infoFieldDescription);
+  } else {
+    // If #CHROM is missing (shouldn't happen with default header), add at the end before data
+    finalVcfHeaderLines.push(infoFieldDescription);
+    finalVcfHeaderLines.push('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO'); // Add #CHROM line if missing
   }
 
   // Add headers for inheritance pattern fields
@@ -485,7 +482,6 @@ function _generateDefaultVcfHeader() {
     '##fileformat=VCFv4.2',
     `##fileDate=${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
     '##source=variant-linker',
-    '##INFO=<ID=VL_CSQ,Number=.,Type=String,Description="Consequence annotations from variant-linker. Format: Allele|Consequence|IMPACT|SYMBOL|Gene|Feature_type|Feature|BIOTYPE|HGVSc|HGVSp|Protein_position|Amino_acids|Codons|SIFT|PolyPhen">',
     '##INFO=<ID=VL_DED_INH,Number=1,Type=String,Description="Deduced inheritance pattern (VariantLinker)">',
     '##INFO=<ID=VL_COMPHET,Number=.,Type=String,Description="Compound Het details (partner variant keys and gene)">',
     '##INFO=<ID=VARIANT_LINKER,Number=0,Type=Flag,Description="Variant processed by variant-linker">',
