@@ -80,6 +80,7 @@ export type AnalysisParams = PublicAnalysisParams;
 export interface ParsedVcfResult {
   variantsToProcess: string[];
   vcfRecordMap: Map<string, VcfEntry>;
+  headerText: string;
   headerLines: string[];
   samples: string[];
 }
@@ -94,7 +95,7 @@ export interface VcfRecordChunk {
 
 export interface BuildFeaturesInput {
   beds?: Array<{ source: string; regions: BedRegion[] }>;
-  geneLists?: Array<{ source: string; genes: string[] }>;
+  geneLists?: Array<{ source: string; genes: GeneRecord[] }>;
   jsonGenes?: Array<{ source: string; genes: GeneRecord[] }>;
 }
 
@@ -112,28 +113,34 @@ export function analyzeVariant(
 
 export function detectInputFormat(variant: string): 'VCF' | 'HGVS' | 'CNV';
 
-export function parseVcfText(vcfText: string, sourceName?: string): ParsedVcfResult;
-export function readVariantsFromVcf(filePath: string): Promise<ParsedVcfResult>;
-export function iterateVcfRecords(filePath: string): AsyncGenerator<VcfRecordChunk, void, unknown>;
+export function parseVcfText(vcfText: string): ParsedVcfResult;
+export function readVariantsFromVcf(
+  filePath: string,
+  options?: { maxDecompressedInputBytes?: number }
+): Promise<ParsedVcfResult>;
+export function iterateVcfRecords(
+  filePath: string,
+  options?: { parseGenotypes?: boolean }
+): AsyncGenerator<VcfRecordChunk, void, unknown>;
 
 export function parsePedigreeText(pedText: string): Pedigree;
 export function readPedigree(filePath: string): Promise<Pedigree>;
 
-export function parseBedText(bedText: string): BedRegion[];
-export function parseGeneListText(text: string): string[];
+export function parseBedText(bedText: string, source?: string): BedRegion[];
+export function parseGeneListText(text: string, source?: string): GeneRecord[];
 export function parseJsonGenesData(
   data: unknown,
-  mapping?: GeneMapping,
+  mapping: GeneMapping,
   sourceName?: string
 ): GeneRecord[];
-export function buildFeatures(input: BuildFeaturesInput): Features;
+export function buildFeatures(input?: BuildFeaturesInput): Features;
 export function loadFeatures(params: FeatureParams): Promise<Features>;
 
 export function formatAnnotationsToVcf(
   annotationData: Annotation[],
-  vcfRecordMap: Map<string, VcfEntry>,
-  originalHeaderLines?: string[],
-  options?: Record<string, unknown>
+  vcfRecordMap: Map<string, VcfEntry> | null | undefined,
+  vcfHeaderLines: string[] | null | undefined,
+  vlCsqFormatFields: string[]
 ): string;
 
 export function annotateOverlaps(
@@ -177,45 +184,57 @@ export const scoring: {
 };
 
 export function processVariantLinking(
-  results: AnalysisResult,
-  filter?: string | null,
-  output?: string,
-  options?: Record<string, unknown>
-): string;
+  variant: string,
+  variantRecoder: (
+    variant: string,
+    options?: Record<string, string>
+  ) => Promise<Record<string, { hgvsc?: string[] }>[]>,
+  vepHgvsAnnotation: (
+    hgvs: string,
+    transcript: string,
+    options?: Record<string, string>
+  ) => Promise<Annotation[]>,
+  recoderOptions?: Record<string, string>,
+  vepOptions?: Record<string, string>
+): Promise<{
+  variantData: Record<string, { hgvsc?: string[] }>[];
+  annotationData: Annotation[];
+}>;
 
 export function filterAndFormatResults(
   results: AnalysisResult,
-  filter?: string | null,
+  filter?:
+    Record<string, Record<string, unknown>> | ((result: AnalysisResult) => AnalysisResult) | null,
   output?: string,
-  options?: Record<string, unknown>
-): string;
+  options?: PublicAnalysisParams
+): string | { header: string; data: string } | Iterable<string>;
 
 export function outputResults(results: string, filename?: string): void;
-export function jsonApiFilter(data: unknown, filterCriteria: Record<string, unknown>): unknown[];
+export function jsonApiFilter<T extends Record<string, unknown> = Record<string, unknown>>(
+  data: T[],
+  filterCriteria: Record<string, Record<string, unknown>>
+): T[];
 
 export const inheritance: {
-  deduceInheritancePatterns(
-    annotationData: Annotation[],
-    vcfRecordMap: Map<string, VcfEntry>,
-    pedigreeData: Pedigree | null,
+  analyzeInheritanceForSample(
+    annotations: Annotation[],
+    genotypesMap: Map<string, Map<string, string>>,
+    pedigreeData?: Pedigree | null,
     sampleMap?: SampleMap | null
-  ): Annotation[];
-  [key: string]: unknown;
+  ): Map<string, InheritanceResult>;
+  utils: {
+    DEFAULT_PRIORITY_ORDER: string[];
+    [key: string]: unknown;
+  };
 };
 
 export const apiHelper: {
   fetchApi<T = unknown>(
     endpointPath: string,
     queryOptions?: QueryOptions,
-    useCache?: boolean,
-    proxyConfig?: ProxyConfig | false | null,
-    requestOptions?: RequestOptions
-  ): Promise<T>;
-  fetchApiPost<T = unknown>(
-    endpointPath: string,
-    body: unknown,
-    queryOptions?: QueryOptions,
-    useCache?: boolean,
+    cacheEnabled?: boolean,
+    method?: string,
+    requestBody?: unknown,
     proxyConfig?: ProxyConfig | false | null,
     requestOptions?: RequestOptions
   ): Promise<T>;
@@ -224,6 +243,7 @@ export const apiHelper: {
     proxyAuth?: string | null
   ): ProxyConfig | false;
   resolveRequestOptions(options?: RequestOptions): RequestOptions;
+  resetOriginScheduler(): void;
 };
 
 export const cache: {

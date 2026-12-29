@@ -33,6 +33,8 @@ export interface RequestOptions {
   maxResponseBytes?: number;
   maxRetryDelayMs?: number;
   postConcurrency?: number;
+  liftoverMapConcurrency?: number;
+  paced?: boolean;
 }
 
 export interface ProxyConfig {
