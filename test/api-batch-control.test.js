@@ -320,3 +320,153 @@ describe('Opt-in POST worker integration', () => {
     assert.deepEqual(starts, [0, 100]);
   });
 });
+
+describe('Adaptive batch bisection on poison-pill 400 and ECONNABORTED timeouts', () => {
+  afterEach(() => sinon.restore());
+
+  it('bisects a chunk on HTTP 400 to isolate the bad item and preserve exact order', async () => {
+    const calls = [];
+    const results = await orderedChunks(
+      ['a', 'b', 'POISON', 'c', 'd'],
+      async (chunk) => {
+        calls.push([...chunk]);
+        if (chunk.includes('POISON')) {
+          throw Object.assign(new Error('Request failed with status code 400'), {
+            response: { status: 400, data: { error: 'Malformed input POISON' } },
+          });
+        }
+        return chunk.map((input) => ({ input, ok: true }));
+      },
+      {
+        chunkSize: 5,
+        bisect: true,
+        onItemError: (input, error) => ({
+          input,
+          error: error.response?.data?.error || error.message,
+        }),
+      }
+    );
+    assert.deepEqual(results, [
+      { input: 'a', ok: true },
+      { input: 'b', ok: true },
+      { input: 'POISON', error: 'Malformed input POISON' },
+      { input: 'c', ok: true },
+      { input: 'd', ok: true },
+    ]);
+    assert(calls.some((c) => c.length === 5));
+    assert(calls.some((c) => c.length === 1 && c[0] === 'POISON'));
+  });
+
+  it('bisects a heavy chunk on ECONNABORTED timeout so smaller halves succeed', async () => {
+    const sizes = [];
+    const results = await orderedChunks(
+      [1, 2, 3, 4],
+      async (chunk) => {
+        sizes.push(chunk.length);
+        if (chunk.length > 2) {
+          throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' });
+        }
+        return chunk;
+      },
+      { chunkSize: 4, bisect: true }
+    );
+    assert.deepEqual(results, [1, 2, 3, 4]);
+    assert.deepEqual(sizes, [4, 2, 2]);
+  });
+
+  it('never bisects fatal, auth, offline, or abort errors', async () => {
+    for (const err of [
+      Object.assign(new Error('unauthorized'), { response: { status: 401 } }),
+      Object.assign(new Error('forbidden'), { response: { status: 403 } }),
+      Object.assign(new Error('not found'), { response: { status: 404 } }),
+      Object.assign(new Error('server error'), { response: { status: 500 } }),
+      Object.assign(new Error('dns failed'), { code: 'ENOTFOUND' }),
+      Object.assign(new Error('aborted'), { name: 'AbortError' }),
+    ]) {
+      let calls = 0;
+      await assert.rejects(
+        orderedChunks(
+          ['a', 'b', 'c', 'd'],
+          async () => {
+            calls++;
+            throw err;
+          },
+          { chunkSize: 4, bisect: true, onItemError: (item) => ({ input: item, error: 'x' }) }
+        ),
+        (thrown) => thrown === err
+      );
+      assert.equal(calls, 1, `Should not bisect ${err.message}`);
+    }
+  });
+
+  it('isolates poison-pill 400 in vepRegionsAnnotation and recovers versioned transcript in batchVariants', async () => {
+    const vep = require('../src/vepRegionsAnnotation');
+    const recoderPost = require('../src/variantRecoderPost');
+    const { processBatchVariants } = require('../src/core/batchVariants');
+    sinon.stub(axios, 'post').callsFake(async (url, body) => {
+      if (url.includes('/variant_recoder/')) {
+        if (body.ids.includes('NM_123.2:c.1A>C')) {
+          throw Object.assign(new Error('bad request'), {
+            response: { status: 400, data: { error: 'Unable to parse NM_123.2:c.1A>C' } },
+          });
+        }
+        return {
+          data: body.ids.map((id) => ({ A: { input: id, vcf_string: ['1-100-A-C'] } })),
+          headers: {},
+        };
+      }
+      if (body.variants.includes('BAD_VEP')) {
+        throw Object.assign(new Error('bad request'), {
+          response: { status: 400, data: { error: 'Invalid region BAD_VEP' } },
+        });
+      }
+      return { data: body.variants.map((input) => ({ input })), headers: {} };
+    });
+
+    const vepRes = await vep(['1 100 . A C . . .', 'BAD_VEP', '1 200 . G T . . .']);
+    assert.equal(vepRes.length, 3);
+    assert.equal(vepRes[0].input, '1 100 . A C . . .');
+    assert.match(vepRes[1].error, /Invalid region BAD_VEP/);
+    assert.equal(vepRes[2].input, '1 200 . G T . . .');
+
+    const batchRes = await processBatchVariants(
+      ['NM_123.2:c.1A>C', 'NM_999:c.2G>T'],
+      {},
+      { variantRecoderPost: recoderPost, vepRegionsAnnotation: vep }
+    );
+    assert.equal(batchRes.annotationData.length, 2);
+    assert.equal(batchRes.annotationData[0].variantKey, '1-100-A-C');
+    assert.equal(batchRes.annotationData[0].originalInput, 'NM_123.2:c.1A>C');
+    assert.equal(batchRes.annotationData[1].variantKey, '1-100-A-C');
+  });
+
+  it('respects maxBisectDepth and throws when a failing chunk cannot be isolated within budget', async () => {
+    const err = Object.assign(new Error('bad request'), { response: { status: 400 } });
+    await assert.rejects(
+      orderedChunks(
+        [1, 2, 3, 4],
+        async () => {
+          throw err;
+        },
+        { chunkSize: 4, bisect: true, maxBisectDepth: 1, onItemError: () => ({ error: 'x' }) }
+      ),
+      (thrown) => thrown === err
+    );
+  });
+
+  it('supports originScheduler.pauseUntil to coordinate explicit origin-wide pauses', async () => {
+    const clock = sinon.useFakeTimers({ now: 1000 });
+    const scheduler = createOriginScheduler();
+    const url = 'https://pause-direct.test/endpoint';
+    scheduler.pauseUntil(url, 3500);
+    let resumed = false;
+    const wait = scheduler.waitIfPaused(url, new AbortController().signal, 10000).then(() => {
+      resumed = true;
+    });
+    await clock.tickAsync(2499);
+    assert.equal(resumed, false);
+    await clock.tickAsync(1);
+    await wait;
+    assert.equal(resumed, true);
+  });
+});

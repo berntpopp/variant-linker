@@ -1,8 +1,9 @@
 'use strict';
 const { fetchApi } = require('./apiHelper');
 const apiConfig = require('../config/apiConfig.json');
-const { orderedChunks } = require('./api/orderedChunks');
+const { orderedChunks, upstreamErrorMessage } = require('./api/orderedChunks');
 /** Request region annotations in bounded chunks, optionally using two workers.
+ * Bisects HTTP 400 and ECONNABORTED chunk failures to isolate invalid inputs without losing valid ones.
  * @param {string[]} variants
  * @param {import('./apiHelper').QueryOptions} [options]
  * @param {boolean} [cacheEnabled]
@@ -37,7 +38,17 @@ async function vepRegionsAnnotation(
         throw new Error('VEP response must be an array of annotation objects');
       return /** @type {import('./dataTypes').Annotation[]} */ (response);
     },
-    { chunkSize, concurrency: requestOptions.postConcurrency, signal: requestOptions.signal }
+    {
+      chunkSize,
+      concurrency: requestOptions.postConcurrency,
+      signal: requestOptions.signal,
+      bisect: true,
+      onItemError: (input, error) => ({
+        input,
+        error: upstreamErrorMessage(error),
+        transcript_consequences: [],
+      }),
+    }
   );
 }
 module.exports = vepRegionsAnnotation;

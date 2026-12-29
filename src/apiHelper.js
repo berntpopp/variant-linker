@@ -116,6 +116,7 @@ async function fetchApi(
       try {
         if (pacedOrigins.has(url.origin))
           await scheduler.acquire(url.href, signal, started + context.deadlineMs);
+        else await scheduler.waitIfPaused(url.href, signal, started + context.deadlineMs);
         /** @type {import('axios').AxiosRequestConfig} */
         const config = {
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -141,9 +142,14 @@ async function fetchApi(
       } catch (error) {
         signal.throwIfAborted();
         const failure = /** @type {import('axios').AxiosError} */ (error);
-        if (pacedOrigins.has(url.origin))
-          scheduler.observe(url.href, failure.response?.headers || {});
         const status = failure.response?.status;
+        const headers = failure.response?.headers || {};
+        if (
+          pacedOrigins.has(url.origin) ||
+          status === 429 ||
+          (status === 503 && headers['retry-after'] !== undefined)
+        )
+          scheduler.observe(url.href, headers);
         // axios reports a cut body with the 200 response attached; the code or message depends
         // on compression, and ERR_BAD_RESPONSE alone would also match the size limit.
         const bodyCut =
@@ -157,11 +163,19 @@ async function fetchApi(
                 failure.code || ''
               ));
         if (!retryable || attempt >= context.maxRetries || axios.isCancel(error)) throw error;
-        const retryAfter = parseRetryAfter(failure.response?.headers?.['retry-after']);
-        const backoff = apiConfig.requests.retry.baseDelayMs * 2 ** attempt;
+        const retryAfter = parseRetryAfter(headers['retry-after']);
+        const rawBackoff = apiConfig.requests.retry.baseDelayMs * 2 ** attempt;
+        const jitterRatio = apiConfig.requests.retry.jitterRatio ?? 0;
+        const jitteredBackoff =
+          jitterRatio > 0
+            ? Math.max(1, Math.round(rawBackoff * (1 + (Math.random() * 2 - 1) * jitterRatio)))
+            : rawBackoff;
         // The client cap applies only to exponential backoff. A server cooldown
         // is a minimum wait, including fractional seconds returned by Ensembl.
-        const waitMs = Math.max(Math.min(context.maxRetryDelayMs, backoff), retryAfter || 0);
+        const waitMs = Math.max(
+          Math.min(context.maxRetryDelayMs, jitteredBackoff),
+          retryAfter || 0
+        );
         if (waitMs >= context.deadlineMs - (Date.now() - started)) {
           throw new Error('Request deadline cannot accommodate retry delay', { cause: error });
         }
@@ -173,4 +187,8 @@ async function fetchApi(
     context.signal?.removeEventListener('abort', cancel);
   }
 }
-module.exports = { fetchApi, parseProxyConfig, resolveRequestOptions };
+function resetOriginScheduler() {
+  scheduler.reset();
+  pacedOrigins.clear();
+}
+module.exports = { fetchApi, parseProxyConfig, resolveRequestOptions, resetOriginScheduler };

@@ -157,9 +157,11 @@ describe('Core acquisition identity and accounting', () => {
         },
       };
     });
-    const post = sinon
-      .stub(axios, 'post')
-      .callsFake(async (_url, body) => ({ data: body.variants.map((input) => ({ input })) }));
+    const post = sinon.stub(axios, 'post').callsFake(async (url, body) => ({
+      data: url.includes('/sequence/')
+        ? body.regions.map((query) => ({ query, seq: 'A' }))
+        : body.variants.map((input) => ({ input })),
+    }));
     return { get, post };
   }
 
@@ -408,14 +410,18 @@ describe('Core acquisition identity and accounting', () => {
       }
       return { data: { seq: 'A' } };
     });
+    const post = sinon.stub(axios, 'post').callsFake(async (url, body) => ({
+      data: body.regions.map((query) => ({ query, seq: 'A' })),
+    }));
     const pendingResult = performLiftover(['1-100-A-C', '1-100-A-C', '1-200-A-C'], false, {
       postConcurrency: 2,
     });
     await clock.runAllAsync();
     const result = await pendingResult;
     assert.deepEqual(result.liftedVariants, ['1-1100-A-C', '1-1100-A-C', '1-1200-A-C']);
-    // 2 unique variants × 2 GETs (map + sequence) = 4 GETs (not 6!)
-    assert.equal(get.callCount, 4);
+    // 2 unique /map GETs + 1 batched POST /sequence/region/human for both target refs (not 6 GETs!)
+    assert.equal(get.callCount, 2);
+    assert.equal(post.callCount, 1);
     assert.equal(peak, 2);
   });
 

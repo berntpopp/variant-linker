@@ -2,7 +2,7 @@
 const { delay, parseRetryAfter } = require('./requestContext');
 const apiConfig = require('../../config/apiConfig.json');
 
-/** @typedef {{nextStart: number, cooldown: number, interval: number, remaining: number, resetAt: number}} OriginState */
+/** @typedef {{nextStart: number, cooldown: number, interval: number, remaining: number, resetAt: number, lastNow: number}} OriginState */
 
 /** Return a nonnegative numeric header, rejecting empty and malformed values.
  * @param {unknown} value @returns {number | null}
@@ -31,12 +31,53 @@ function createOriginScheduler(options = {}) {
     const origin = new URL(url).origin;
     let state = origins.get(origin);
     if (!state) {
-      state = { nextStart: 0, cooldown: 0, interval, remaining: Infinity, resetAt: 0 };
+      state = { nextStart: 0, cooldown: 0, interval, remaining: Infinity, resetAt: 0, lastNow: 0 };
       origins.set(origin, state);
     }
     return state;
   }
+  /** Reset stale epoch timestamps if the wall clock jumped backwards (NTP or test clock reset).
+   * @param {OriginState} state @param {number} now
+   */
+  function syncClock(state, now) {
+    if (now + 1000 < state.lastNow) {
+      state.nextStart = 0;
+      state.cooldown = 0;
+      state.resetAt = 0;
+      state.remaining = Infinity;
+    }
+    state.lastNow = now;
+  }
   return {
+    /** Wait only for an active origin-wide cooldown or exhausted server quota (no serial spacing).
+     * Prevents concurrent callers from stampeding into a 429/503 Retry-After wall.
+     * @param {string} url @param {AbortSignal} signal @param {number} deadlineAt
+     */
+    async waitIfPaused(url, signal, deadlineAt) {
+      const state = stateFor(url);
+      for (;;) {
+        signal.throwIfAborted();
+        const now = Date.now();
+        syncClock(state, now);
+        if (state.resetAt <= now) state.remaining = Infinity;
+        const readyAt = Math.max(state.cooldown, state.remaining <= 0 ? state.resetAt : 0);
+        if (readyAt <= now) return;
+        if (now >= deadlineAt || readyAt >= deadlineAt)
+          throw new Error('Request deadline cannot accommodate rate-limit wait');
+        await delay(readyAt - now, signal);
+      }
+    },
+
+    /** Coordinate an origin-wide pause until at least `untilMs` epoch milliseconds.
+     * @param {string} url @param {number} untilMs
+     */
+    pauseUntil(url, untilMs) {
+      if (!Number.isFinite(untilMs)) return;
+      const state = stateFor(url);
+      syncClock(state, Date.now());
+      state.cooldown = Math.max(state.cooldown, untilMs);
+    },
+
     /** Admit one transport attempt. deadlineAt is an absolute epoch in ms.
      * Queued requests recheck state after waiting because another response may
      * extend the shared cooldown while they are asleep.
@@ -47,6 +88,7 @@ function createOriginScheduler(options = {}) {
       for (;;) {
         signal.throwIfAborted();
         const now = Date.now();
+        syncClock(state, now);
         if (state.resetAt <= now) state.remaining = Infinity;
         const readyAt = Math.max(
           state.nextStart,
@@ -74,8 +116,9 @@ function createOriginScheduler(options = {}) {
     observe(url, headers) {
       const state = stateFor(url);
       const now = Date.now();
-      const retryAt = now + parseRetryAfter(headers['retry-after'], now);
-      if (Number.isFinite(retryAt)) state.cooldown = Math.max(state.cooldown, retryAt);
+      syncClock(state, now);
+      const retryAfterMs = parseRetryAfter(headers['retry-after'], now);
+      if (retryAfterMs > 0) state.cooldown = Math.max(state.cooldown, now + retryAfterMs);
       const limit = numericHeader(headers['x-ratelimit-limit']);
       const period = numericHeader(headers['x-ratelimit-period']);
       if (limit && period) {
@@ -97,6 +140,11 @@ function createOriginScheduler(options = {}) {
           state.resetAt = Math.max(state.resetAt, nextResetAt);
         }
       }
+    },
+
+    /** Clear all tracked origin cooldowns and quotas (primarily for isolated test runs). */
+    reset() {
+      origins.clear();
     },
   };
 }

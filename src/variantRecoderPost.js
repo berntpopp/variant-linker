@@ -1,8 +1,10 @@
 'use strict';
 const { fetchApi } = require('./apiHelper');
 const apiConfig = require('../config/apiConfig.json');
-const { orderedChunks } = require('./api/orderedChunks');
+const { orderedChunks, upstreamErrorMessage } = require('./api/orderedChunks');
 /** Request recoder results without writing diagnostics to stdout.
+ * Bisects HTTP 400 and ECONNABORTED chunk failures so valid identifiers succeed and bad ones
+ * return explicit per-input errors (allowing RefSeq transcript-version fallback downstream).
  * @param {string[]} variants
  * @param {import('./apiHelper').QueryOptions} [options]
  * @param {boolean} [cacheEnabled]
@@ -47,7 +49,16 @@ async function variantRecoderPost(
         throw new Error('Variant Recoder response must be an array of objects');
       return response;
     },
-    { chunkSize: size, concurrency: requestOptions.postConcurrency, signal: requestOptions.signal }
+    {
+      chunkSize: size,
+      concurrency: requestOptions.postConcurrency,
+      signal: requestOptions.signal,
+      bisect: true,
+      onItemError: (input, error) => ({
+        input,
+        error: upstreamErrorMessage(error),
+      }),
+    }
   );
 }
 module.exports = variantRecoderPost;

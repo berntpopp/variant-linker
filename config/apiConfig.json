@@ -7,11 +7,13 @@
       "variantRecoder": "/variant_recoder/human",
       "variantRecoderBase": "/variant_recoder",
       "assemblyMap": "/map/human/GRCh37/:region/GRCh38",
-      "sequenceRegion": "/sequence/region/human/:region"
+      "sequenceRegion": "/sequence/region/human/:region",
+      "sequencePost": "/sequence/region/human"
     },
     "maxPostSize": 200,
     "recoderPostChunkSize": 50,
-    "vepPostChunkSize": 200
+    "vepPostChunkSize": 200,
+    "sequencePostChunkSize": 50
   },
   "requests": {
     "timeoutMs": 60000,
@@ -24,7 +26,12 @@
     "retry": {
       "maxRetries": 4,
       "baseDelayMs": 1000,
+      "jitterRatio": 0.2,
       "retryableStatusCodes": [429, 500, 502, 503, 504]
+    },
+    "bisect": {
+      "enabled": true,
+      "maxDepth": 8
     }
   },
   "cache": {
