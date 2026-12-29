@@ -4,20 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
+const { canonicalJson: canonical } = require('../../src/api/requestContext');
 const ROOT = path.resolve(__dirname, '../..');
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
-
-function canonical(value) {
-  return JSON.stringify(value, (_key, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, item[key]])
-        )
-      : item
-  );
-}
 
 function inspectRecording(mode, recording, cohort) {
   const expected = new Map(

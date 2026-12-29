@@ -43,19 +43,31 @@
           "deducedInheritancePattern": {
             "type": "object",
             "properties": {
-              "patterns": {
+              "prioritizedPattern": {
+                "type": "string",
+                "description": "Prioritized inheritance pattern deduced for this variant"
+              },
+              "possiblePatterns": {
                 "type": "array",
                 "items": { "type": "string" },
                 "description": "List of possible inheritance patterns for this variant"
               },
-              "confidence": {
-                "type": "string",
-                "enum": ["high", "medium", "low"],
-                "description": "Confidence level in the deduced inheritance pattern"
-              },
-              "patternDetails": {
+              "segregationStatus": {
                 "type": "object",
-                "description": "Additional details about the inheritance pattern"
+                "additionalProperties": { "type": "string" },
+                "description": "Segregation status keyed by inheritance pattern"
+              },
+              "compHetDetails": {
+                "type": "object",
+                "description": "Compound heterozygous analysis details for this variant"
+              },
+              "compHetByGene": {
+                "type": "object",
+                "description": "Per-gene compound heterozygous details"
+              },
+              "error": {
+                "type": "string",
+                "description": "Error message if inheritance deduction failed"
               }
             }
           }

@@ -57,8 +57,6 @@ async function processAndOutputChunk(chunk, isFirstChunk, params) {
     if (formatted.data) await writeOutput(formatted.data + '\n', params.destination);
   } else {
     let text = formatted;
-    if (['JSON', 'SCHEMA'].includes(params.output.toUpperCase()))
-      text = JSON.stringify(JSON.parse(formatted));
     if (params.output.toUpperCase() === 'VCF' && !isFirstChunk) {
       text = text
         .split('\n')
@@ -84,16 +82,21 @@ async function prepareStream(params) {
   if (params.pickOutput) vepOptions.pick = '1';
   const features =
     params.bedFile || params.geneList || params.jsonGenes ? await loadFeatures(params) : null;
-  const scoringConfig = params.scoring_config_path
-    ? readScoringConfigFromFiles(params.scoring_config_path)
+  const scoringPath = params.scoring_config_path || params.scoringConfigPath;
+  const scoringConfig = scoringPath
+    ? readScoringConfigFromFiles(scoringPath)
     : params.scoringConfig;
   const scoringFields = scoringConfig
     ? [
         ...new Set(
-          [
-            ...(scoringConfig.formulas.annotationLevel || []),
-            ...(scoringConfig.formulas.transcriptLevel || []),
-          ].flatMap((formula) => Object.keys(formula))
+          (scoringConfig.formulas.annotationLevel || []).flatMap((formula) => Object.keys(formula))
+        ),
+      ]
+    : [];
+  const transcriptScoringFields = scoringConfig
+    ? [
+        ...new Set(
+          (scoringConfig.formulas.transcriptLevel || []).flatMap((formula) => Object.keys(formula))
         ),
       ]
     : [];
@@ -113,6 +116,7 @@ async function prepareStream(params) {
       includeInheritance: Boolean(params.calculateInheritance),
       includeUserFeatures: Boolean(features),
       scoringFields,
+      transcriptScoringFields,
     }),
   };
 }

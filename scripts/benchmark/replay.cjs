@@ -4,18 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const axios = require('axios').default;
-
-function canonical(value) {
-  return JSON.stringify(value, (_key, entry) =>
-    entry && typeof entry === 'object' && !Array.isArray(entry)
-      ? Object.fromEntries(
-          Object.keys(entry)
-            .sort()
-            .map((key) => [key, entry[key]])
-        )
-      : entry
-  );
-}
+const { canonicalJson: canonical } = require('../../src/api/requestContext');
 
 function identify(config) {
   const url = new URL(axios.getUri(config));

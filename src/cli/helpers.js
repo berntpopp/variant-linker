@@ -1,11 +1,12 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const util = require('node:util');
+const Debug = require('debug');
 const defaults = require('../../config/cliDefaults.json');
 const { parseProxyConfig, resolveRequestOptions } = require('../apiHelper');
-const debug = require('debug')('variant-linker:main');
-const debugDetailed = require('debug')('variant-linker:detailed');
-const debugAll = require('debug')('variant-linker:all');
+const { parseVcfVariant } = require('../assemblyConverter');
+const debug = Debug('variant-linker:main');
 /** @param {unknown} error */
 function handleError(error) {
   const errorResponse = {
@@ -125,29 +126,27 @@ function validateParams(params) {
     throw new Error(`Cannot save to ${savePath}: its directory does not exist`);
   }
 
-  if (params.assembly !== 'hg19tohg38') resolveRequestOptions({ assembly: params.assembly });
+  resolveRequestOptions({
+    ...params.requestOptions,
+    assembly: params.assembly === 'hg19tohg38' ? 'hg38' : params.assembly,
+  });
 
   // Validate hg19tohg38 assembly mode requirements
   if (params.assembly === 'hg19tohg38') {
-    const hasCoordinateInput = hasVcfInput;
+    const hasCoordinateInput = hasVcfInput || hasVariantsFile || Boolean(params.isStreaming);
 
     // Check if variants are in coordinate format (for non-VCF inputs)
     let hasCoordinateVariants = false;
     if (hasVariant && params.variant) {
-      // Check if single variant is coordinate-based
-      const vcfPattern = /^[0-9XYM]+-[0-9]+-[ACGT]+-[ACGT]+$/i;
-      hasCoordinateVariants = vcfPattern.test(params.variant.replace(/^chr/i, ''));
+      hasCoordinateVariants = Boolean(parseVcfVariant(params.variant.trim()));
     } else if (hasVariantsList && params.variants) {
-      // Check if all variants in the list are coordinate-based
-      const variantsList = params.variants.split(',').map((v) => v.trim());
-      const vcfPattern = /^[0-9XYM]+-[0-9]+-[ACGT]+-[ACGT]+$/i;
-      hasCoordinateVariants = variantsList.every((variant) =>
-        vcfPattern.test(variant.replace(/^chr/i, ''))
-      );
-    } else if (hasVariantsFile) {
-      // For file input, we'll need to check during runtime since we haven't read the file yet
-      // This will be validated later in the main function
-      hasCoordinateVariants = true; // Assume valid for now, check later
+      const variantsList = params.variants
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      hasCoordinateVariants =
+        variantsList.length > 0 &&
+        variantsList.every((variant) => Boolean(parseVcfVariant(variant)));
     }
 
     if (!hasCoordinateInput && !hasCoordinateVariants) {
@@ -178,31 +177,47 @@ function validateParams(params) {
  * @param {import('../analysisTypes').CliParams} cliParams
  * @returns {import('../analysisTypes').CliParams} */
 function mergeParams(configParams, cliParams) {
-  return Object.assign({ ...defaults }, configParams, cliParams);
+  const merged = Object.assign({ ...defaults }, configParams, cliParams);
+  if (cliParams.debug === 0 && configParams?.debug !== undefined) {
+    merged.debug = configParams.debug;
+  }
+  return merged;
 }
 
-/** @param {number} debugLevel @param {string|undefined} logFilePath */
+/** @param {number} debugLevel @param {string|undefined} logFilePath
+ * @returns {(() => Promise<void>) | null} */
 function enableDebugging(debugLevel, logFilePath) {
-  let namespaces = 'variant-linker:main';
-  if (debugLevel >= 2) namespaces += ',variant-linker:detailed';
-  if (debugLevel >= 3) namespaces += ',variant-linker:all';
-  require('debug').enable(namespaces);
+  const namespaces =
+    debugLevel >= 3
+      ? 'variant-linker:*'
+      : debugLevel >= 2
+        ? 'variant-linker:main,variant-linker:detailed'
+        : 'variant-linker:main';
+  Debug.enable(namespaces);
+  /** @type {(() => Promise<void>) | null} */
+  let closeLogStream = null;
   if (logFilePath) {
     try {
       const logStream = fs.createWriteStream(logFilePath, { flags: 'w' });
+      const previousLog = Debug.log;
       logStream.on('error', (error) => {
         console.error('Debug log failed: ' + error.message);
         process.exitCode = 1;
       });
-      const overrideLog = (/** @type {string} */ msg) => {
-        // Basic sanitization to remove ANSI color codes before writing
-        logStream.write(
-          `[${new Date().toISOString()}] ${require('node:util').stripVTControlCharacters(msg)}\n`
-        );
+      Debug.log = (/** @type {unknown[]} */ ...args) => {
+        const formatted = util.stripVTControlCharacters(util.format(...args));
+        logStream.write(`[${new Date().toISOString()}] ${formatted}\n`);
       };
-      debug.log = overrideLog;
-      debugDetailed.log = overrideLog;
-      debugAll.log = overrideLog;
+      closeLogStream = () =>
+        new Promise((resolve) => {
+          Debug.log = previousLog;
+          if (logStream.destroyed || logStream.writableEnded) {
+            resolve();
+            return;
+          }
+          logStream.once('error', () => resolve());
+          logStream.end(() => resolve());
+        });
     } catch (err) {
       console.error(
         `Error creating log file '${logFilePath}': ${err instanceof Error ? err.message : String(err)}`
@@ -211,6 +226,7 @@ function enableDebugging(debugLevel, logFilePath) {
     }
   }
   debug('Debug mode enabled');
+  return closeLogStream;
 }
 
 /** @param {string|undefined} paramString @param {Record<string,string|number|boolean>} defaultParams */

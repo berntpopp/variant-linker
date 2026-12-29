@@ -9,22 +9,45 @@
  * @module scoring
  */
 
-// Use fs only if in a Node environment.
-const fs = typeof window === 'undefined' ? require('fs') : null;
+// Use fs only if in a Node environment with an actual readFileSync implementation
+// (webpack's fs:false stub resolves to an empty object in Web Workers).
+/** @type {typeof import('fs') | null} */
+let fs = null;
+try {
+  const nodeFs = require('fs');
+  if (typeof nodeFs?.readFileSync === 'function') fs = nodeFs;
+} catch {
+  fs = null;
+}
 const debug = require('debug')('variant-linker:main');
 const debugDetailed = require('debug')('variant-linker:detailed');
 const debugAll = require('debug')('variant-linker:all');
-const { getValueByPath } = require('./utils/pathUtils');
-const { evaluateExpression } = require('./scoring/expressionEvaluator');
+const { getValueByParts } = require('./utils/pathUtils');
+const {
+  evaluateExpression,
+  compileExpression,
+  evaluateCompiled,
+} = require('./scoring/expressionEvaluator');
 const { checkName } = require('./scoring/expressionParser');
 const { limits } = require('./scoring/limits');
 
 /**
+ * @typedef {{
+ *   path: string,
+ *   parts: string[],
+ *   target: string,
+ *   aggregator: string | null,
+ *   condition: string | null,
+ *   conditionProgram?: import('acorn').Program | Error | null,
+ *   defaultValue: unknown,
+ *   rawMapping: string | import('./analysisTypes').Mapping
+ * }} CompiledMapping
+ */
+
+const VALUE_NAMES = ['value'];
+
+/**
  * Parses scoring configuration from the provided JSON objects.
- *
- * This function expects two JSON objects:
- * - variableAssignmentJson: parsed content of variable_assignment_config.json,
- * - formulaJson: parsed content of formula_config.json.
  *
  * @param {{variables: import('./analysisTypes').ScoringConfig['variables']}} variableAssignmentJson - Parsed JSON containing a "variables" object.
  * @param {{formulas?: Record<string,string>[] | Partial<import('./analysisTypes').ScoringConfig['formulas']>, annotationLevel?:Record<string,string>[],transcriptLevel?:Record<string,string>[]}} formulaJson - Parsed JSON containing scoring formulas.
@@ -62,12 +85,6 @@ function parseScoringConfig(variableAssignmentJson, formulaJson) {
 
 /**
  * Reads and parses the scoring configuration files from the specified directory.
- *
- * This function expects two files in the given directory:
- * - variable_assignment_config.json: containing a "variables" object.
- * - formula_config.json: containing scoring formulas.
- *
- * This function is intended for use in Node environments.
  *
  * @param {string} configPath - The path to the scoring configuration directory.
  * @returns {import('./analysisTypes').ScoringConfig} A structured configuration object containing the parsed scoring variables and formulas
@@ -112,7 +129,7 @@ function readScoringConfigFromFiles(configPath) {
  *   target: string,
  *   aggregator: (string|null),
  *   defaultValue: number|string
- * }} An object containing the parsed target field, optional aggregator function, and default value
+ * }}
  */
 function parseMappingString(mappingStr) {
   let aggregator = null;
@@ -144,69 +161,101 @@ function parseMappingString(mappingStr) {
 
 /** @type {Set<string>} */
 const conditionWarnings = new Set();
-/**
- * Evaluates an optional condition on the raw value.
- *
- * @param {unknown} rawValue - The raw value extracted.
- * @param {string} condition - A JavaScript expression where "value" is the raw value.
- * @param {unknown} defaultValue - The default value to use if evaluation fails.
- * @returns {unknown} The result of the condition, or defaultValue if evaluation fails.
- */
-function evaluateCondition(rawValue, condition, defaultValue) {
-  try {
-    return evaluateExpression(condition, { value: rawValue });
-  } catch (e) {
-    if (!(e instanceof Error)) throw e;
-    const diagnostic = JSON.stringify([condition, e.message]);
-    if (!conditionWarnings.has(diagnostic)) {
-      if (conditionWarnings.size >= limits.conditionWarningCacheSize) conditionWarnings.clear();
-      conditionWarnings.add(diagnostic);
-      console.warn(`Error evaluating condition "${condition}": ${e.message}`);
-    }
-    return defaultValue;
+
+/** @param {string} condition @param {Error} error */
+function warnConditionOnce(condition, error) {
+  const diagnostic = JSON.stringify([condition, error.message]);
+  if (!conditionWarnings.has(diagnostic)) {
+    if (conditionWarnings.size >= limits.conditionWarningCacheSize) conditionWarnings.clear();
+    conditionWarnings.add(diagnostic);
+    console.warn(`Error evaluating condition "${condition}": ${error.message}`);
   }
 }
 
 /**
- * Extracts variables from an object (annotation or transcript) based on the
- * provided configuration.
+ * Evaluates an optional condition on the input value using a pre-compiled program when available.
  *
- * The variablesConfig can use either a string mapping (legacy) or
- * an object mapping:
- * For object mapping, the following properties are supported:
- *   - target: the variable name to assign.
- *   - aggregator: (optional) one of "max", "min", "avg"/"average", "unique".
- *   - condition: (optional) a JavaScript expression evaluated with "value"
- *     set to the raw value.
- *   - default: (optional) the default value if the raw value is missing.
- *
- * @param {Record<string,unknown>} obj - The object to extract variables from.
- * @param {import('./analysisTypes').VariableMappings} variablesConfig - The configuration mapping.
- * @param {Record<string,unknown>} [context] - Optional additional context for extraction.
- * @returns {Record<string,unknown>} An object mapping variable names to their computed values.
+ * @param {unknown} inputValue
+ * @param {CompiledMapping} config
+ * @returns {unknown}
  */
-function extractVariables(obj, variablesConfig, context) {
-  /** @type {Record<string,unknown>} */
-  const variables = {};
+function evaluateCompiledCondition(inputValue, config) {
+  const condition = config.condition;
+  if (!condition) return inputValue;
+  try {
+    if (config.conditionProgram === undefined) {
+      try {
+        config.conditionProgram = compileExpression(condition, VALUE_NAMES);
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        config.conditionProgram = error;
+      }
+    }
+    if (config.conditionProgram instanceof Error) throw config.conditionProgram;
+    return config.conditionProgram
+      ? evaluateCompiled(config.conditionProgram, { value: inputValue }, VALUE_NAMES)
+      : evaluateExpression(condition, { value: inputValue });
+  } catch (e) {
+    if (!(e instanceof Error)) throw e;
+    warnConditionOnce(condition, e);
+    return config.defaultValue;
+  }
+}
 
+/**
+ * Pre-parses a VariableMappings object into an array of CompiledMapping entries once per batch.
+ * @param {import('./analysisTypes').VariableMappings} variablesConfig
+ * @returns {CompiledMapping[]}
+ */
+function compileVariableMappings(variablesConfig) {
+  /** @type {CompiledMapping[]} */
+  const compiled = [];
   for (const [path, mapping] of Object.entries(variablesConfig)) {
-    /** @type {{target:string,aggregator:string|null,condition?:string|null,defaultValue:unknown}} */
-    let config;
+    /** @type {CompiledMapping} */
+    let entry;
     if (typeof mapping === 'string') {
-      config = parseMappingString(mapping);
+      const parsed = parseMappingString(mapping);
+      entry = {
+        path,
+        parts: path ? path.split('.') : [],
+        target: parsed.target,
+        aggregator: parsed.aggregator,
+        condition: null,
+        defaultValue: parsed.defaultValue,
+        rawMapping: mapping,
+      };
     } else if (mapping && typeof mapping === 'object') {
-      config = {
+      entry = {
+        path,
+        parts: path ? path.split('.') : [],
         target: mapping.target || '',
         aggregator: mapping.aggregator?.toLowerCase() || null,
         condition: mapping.condition || null,
         defaultValue: mapping.default !== undefined ? mapping.default : 0,
+        rawMapping: mapping,
       };
     } else {
       continue;
     }
+    checkName(entry.target);
+    compiled.push(entry);
+  }
+  return compiled;
+}
 
-    checkName(config.target);
-    let rawValue = getValueByPath(obj, path, context);
+/**
+ * Extracts variables from an object using pre-compiled variable mappings.
+ *
+ * @param {Record<string,unknown>} obj - The object to extract variables from.
+ * @param {CompiledMapping[]} compiledMappings - Pre-compiled variable mappings.
+ * @param {Record<string,unknown>} [context] - Optional additional context for extraction.
+ * @param {Record<string,unknown>} [target] - Optional destination object to populate.
+ * @returns {Record<string,unknown>}
+ */
+function extractCompiledVariables(obj, compiledMappings, context, target = {}) {
+  for (let i = 0; i < compiledMappings.length; i++) {
+    const config = compiledMappings[i];
+    let rawValue = config.parts.length === 0 ? obj : getValueByParts(obj, config.parts, context, 0);
 
     // Wrap scalar values in array if using an aggregator to avoid substitution with default value
     if (config.aggregator && rawValue !== undefined && !Array.isArray(rawValue)) {
@@ -217,8 +266,8 @@ function extractVariables(obj, variablesConfig, context) {
 
     if (debugDetailed.enabled)
       debugDetailed(
-        `Raw value for mapping "${mapping}" (target: ${config.target})` +
-          ` from path "${path}": ${JSON.stringify(rawValue)}`
+        `Raw value for mapping "${config.rawMapping}" (target: ${config.target})` +
+          ` from path "${config.path}": ${JSON.stringify(rawValue)}`
       );
 
     // Normalize [] to undefined
@@ -246,7 +295,7 @@ function extractVariables(obj, variablesConfig, context) {
             ` for target "${config.target}" (${typeof finalValue})`
         );
       } else {
-        switch (config.aggregator.toLowerCase()) {
+        switch (config.aggregator) {
           case 'max':
             finalValue = Math.max(...rawValue.map(Number));
             break;
@@ -278,26 +327,30 @@ function extractVariables(obj, variablesConfig, context) {
     }
 
     if (config.condition) {
-      finalValue = evaluateCondition(rawValue, config.condition, config.defaultValue);
+      const conditionInput = config.aggregator ? finalValue : rawValue;
+      finalValue = evaluateCompiledCondition(conditionInput, config);
       debugDetailed(
         `Condition "${config.condition}" applied for target "${config.target}" (${typeof finalValue})`
       );
     }
-    variables[config.target] = finalValue;
+    target[config.target] = finalValue;
   }
 
-  if (debugDetailed.enabled) debugDetailed(`Extracted variables: ${JSON.stringify(variables)}`);
-  return variables;
+  if (debugDetailed.enabled) debugDetailed(`Extracted variables: ${JSON.stringify(target)}`);
+  return target;
 }
 
-/** @param {string} formulaStr @param {Record<string,unknown>} variables @returns {unknown} */
-function calculateScore(formulaStr, variables) {
-  debugDetailed(`Evaluating formula: ${formulaStr}`);
-  if (debugDetailed.enabled) debugDetailed(`Variables for formula: ${JSON.stringify(variables)}`);
-
-  const result = evaluateExpression(formulaStr, variables);
-  debugDetailed(`Result of formula has type: ${typeof result}`);
-  return result;
+/**
+ * Extracts variables from an object (annotation or transcript) based on the
+ * provided configuration.
+ *
+ * @param {Record<string,unknown>} obj - The object to extract variables from.
+ * @param {import('./analysisTypes').VariableMappings} variablesConfig - The configuration mapping.
+ * @param {Record<string,unknown>} [context] - Optional additional context for extraction.
+ * @returns {Record<string,unknown>} An object mapping variable names to their computed values.
+ */
+function extractVariables(obj, variablesConfig, context) {
+  return extractCompiledVariables(obj, compileVariableMappings(variablesConfig), context);
 }
 
 /**
@@ -354,8 +407,6 @@ function isScopedVariables(config) {
 
 /**
  * Extracts variables for annotation-level scoring using scoped variable extraction.
- * Uses globally aggregated variables for variant-level fields and prioritized transcript
- * data for transcript-specific fields.
  *
  * @param {import('./dataTypes').Annotation} annotation - The VEP annotation data.
  * @param {import('./analysisTypes').ScoringConfig['variables']} variablesConfig - The variables configuration.
@@ -366,26 +417,18 @@ function _extractAnnotationVariables(annotation, variablesConfig) {
   const variables = {};
   const prioritizedTranscript = _findPrioritizedTranscript(annotation);
 
-  // Handle new scoped configuration format
   if (isScopedVariables(variablesConfig)) {
-    // Extract globally aggregated variables (variant-level)
     if (variablesConfig.aggregates) {
-      const aggregateVars = extractVariables(annotation, variablesConfig.aggregates);
-      Object.assign(variables, aggregateVars);
+      Object.assign(variables, extractVariables(annotation, variablesConfig.aggregates));
     }
-
-    // Extract transcript-specific fields from prioritized transcript
     if (variablesConfig.transcriptFields) {
-      const transcriptVars = extractVariables(
-        prioritizedTranscript || {},
-        variablesConfig.transcriptFields
+      Object.assign(
+        variables,
+        extractVariables(prioritizedTranscript || {}, variablesConfig.transcriptFields)
       );
-      Object.assign(variables, transcriptVars);
     }
   } else {
-    // Legacy format - extract all variables from annotation with aggregation
-    const legacyVars = extractVariables(annotation, variablesConfig);
-    Object.assign(variables, legacyVars);
+    Object.assign(variables, extractVariables(annotation, variablesConfig));
   }
 
   if (debugDetailed.enabled) debugDetailed(`Annotation variables: ${JSON.stringify(variables)}`);
@@ -394,8 +437,6 @@ function _extractAnnotationVariables(annotation, variablesConfig) {
 
 /**
  * Extracts variables for transcript-level scoring using scoped variable extraction.
- * Uses globally aggregated variables for variant-level fields and individual transcript
- * data for transcript-specific fields.
  *
  * @param {import('./dataTypes').Transcript} transcript - The transcript consequence data.
  * @param {import('./dataTypes').Annotation} annotation - The full VEP annotation data for context.
@@ -406,23 +447,15 @@ function _extractTranscriptVariables(transcript, annotation, variablesConfig) {
   /** @type {Record<string,unknown>} */
   const variables = {};
 
-  // Handle new scoped configuration format
   if (isScopedVariables(variablesConfig)) {
-    // Extract globally aggregated variables (variant-level) from annotation
     if (variablesConfig.aggregates) {
-      const aggregateVars = extractVariables(annotation, variablesConfig.aggregates);
-      Object.assign(variables, aggregateVars);
+      Object.assign(variables, extractVariables(annotation, variablesConfig.aggregates));
     }
-
-    // Extract transcript-specific fields from this specific transcript
     if (variablesConfig.transcriptFields) {
-      const transcriptVars = extractVariables(transcript, variablesConfig.transcriptFields);
-      Object.assign(variables, transcriptVars);
+      Object.assign(variables, extractVariables(transcript, variablesConfig.transcriptFields));
     }
   } else {
-    // Legacy format - extract variables with transcript as primary context
-    const legacyVars = extractVariables(transcript, variablesConfig, annotation);
-    Object.assign(variables, legacyVars);
+    Object.assign(variables, extractVariables(transcript, variablesConfig, annotation));
   }
 
   if (debugDetailed.enabled) debugDetailed(`Transcript variables: ${JSON.stringify(variables)}`);
@@ -430,76 +463,183 @@ function _extractTranscriptVariables(transcript, annotation, variablesConfig) {
 }
 
 /**
+ * Flatten formula list into validated `[scoreName, formulaStr]` pairs with a lazy compiled program.
+ * @param {Record<string,string>[]} formulaList
+ * @returns {{scoreName: string, formulaStr: string, program: import('acorn').Program | null, namesKey: string | null}[]}
+ */
+function compileFormulaEntries(formulaList) {
+  /** @type {{scoreName: string, formulaStr: string, program: import('acorn').Program | null, namesKey: string | null}[]} */
+  const entries = [];
+  for (let i = 0; i < formulaList.length; i++) {
+    for (const [scoreName, formulaStr] of Object.entries(formulaList[i])) {
+      entries.push({ scoreName, formulaStr, program: null, namesKey: null });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Evaluates a pre-flattened formula entry, compiling once for a stable variable name list.
+ * @param {{scoreName: string, formulaStr: string, program: import('acorn').Program | null, namesKey: string | null}} entry
+ * @param {Record<string,unknown>} variables
+ * @param {string[]} names
+ * @param {string} namesKey
+ * @returns {unknown}
+ */
+function evaluateFormulaEntry(entry, variables, names, namesKey) {
+  debugDetailed(`Evaluating formula: ${entry.formulaStr}`);
+  if (debugDetailed.enabled) debugDetailed(`Variables for formula: ${JSON.stringify(variables)}`);
+  if (!entry.program || entry.namesKey !== namesKey) {
+    entry.program = compileExpression(entry.formulaStr, names);
+    entry.namesKey = namesKey;
+  }
+  const result = evaluateCompiled(entry.program, variables, names);
+  debugDetailed(`Result of formula has type: ${typeof result}`);
+  return result;
+}
+
+/**
  * Applies scoring algorithms to the provided VEP annotation data.
- *
- * For each annotation in the annotationData array, annotation-level formulas are applied
- * using a prioritized transcript approach. Transcript-level formulas use individual
- * transcript data for context-specific scoring. Failed annotations (with `error`) get no score.
  *
  * @param {import('./dataTypes').Annotation[]} annotationData - The VEP annotation data.
  * @param {import('./analysisTypes').ScoringConfig} scoringConfig
  *        The scoring configuration containing variables and formulas.
- * @returns {import('./dataTypes').Annotation[]} The original annotation data enhanced with calculated score fields at both
- *          annotation and transcript levels based on the provided scoring configuration
+ * @returns {import('./dataTypes').Annotation[]} The original annotation data enhanced with calculated score fields
  */
 function applyScoring(annotationData, scoringConfig) {
-  // Log scoring configuration in debug mode
   if (debug.enabled) debug(`Applying scoring: ${JSON.stringify(scoringConfig)}`);
   const variablesConfig = scoringConfig.variables;
   const formulasConfig = scoringConfig.formulas;
-  const { annotationLevel, transcriptLevel } = formulasConfig;
+  const annotationFormulas = compileFormulaEntries(formulasConfig.annotationLevel || []);
+  const transcriptFormulas = compileFormulaEntries(formulasConfig.transcriptLevel || []);
 
-  // Process each annotation.
-  annotationData.forEach((annotation) => {
-    // Mapping defaults would turn a failed annotation into a plausible low score.
-    if (annotation.error) return;
+  if (annotationFormulas.length === 0 && transcriptFormulas.length === 0) {
+    return annotationData;
+  }
 
-    // Annotation-level scoring with prioritized transcript approach
-    const annotationVariables = _extractAnnotationVariables(annotation, variablesConfig);
+  const scoped = isScopedVariables(variablesConfig);
+  /** @type {CompiledMapping[]|null} */
+  let compiledAggregates = null;
+  /** @type {CompiledMapping[]|null} */
+  let compiledTranscriptFields = null;
+  /** @type {CompiledMapping[]|null} */
+  let compiledLegacy = null;
+  let mappingsInitialized = false;
 
-    annotationLevel.forEach((formula) => {
-      for (const [scoreName, formulaStr] of Object.entries(formula)) {
-        checkName(scoreName);
-        const scoreValue = calculateScore(formulaStr, annotationVariables);
-        annotation[scoreName] = scoreValue;
-        debugDetailed(`Calculated ${scoreName} for annotation (${typeof scoreValue})`);
+  const ensureMappings = () => {
+    if (mappingsInitialized) return;
+    mappingsInitialized = true;
+    if (scoped) {
+      if (variablesConfig.aggregates) {
+        compiledAggregates = compileVariableMappings(variablesConfig.aggregates);
       }
-    });
-
-    // Transcript-level formulas with individual transcript context
-    if (Array.isArray(annotation.transcript_consequences) && transcriptLevel.length > 0) {
-      // Transcript objects are shared with the API cache; score copies.
-      annotation.transcript_consequences = annotation.transcript_consequences.map((transcript) => ({
-        ...transcript,
-      }));
-      annotation.transcript_consequences.forEach((transcript) => {
-        const transcriptVariables = _extractTranscriptVariables(
-          transcript,
-          annotation,
-          variablesConfig
-        );
-        transcriptLevel.forEach((formula) => {
-          for (const [scoreName, formulaStr] of Object.entries(formula)) {
-            checkName(scoreName);
-            const scoreValue = calculateScore(formulaStr, transcriptVariables);
-            transcript[scoreName] = scoreValue;
-            debugDetailed(`Calculated ${scoreName} for transcript (${typeof scoreValue})`);
-          }
-        });
-      });
+      if (variablesConfig.transcriptFields) {
+        compiledTranscriptFields = compileVariableMappings(variablesConfig.transcriptFields);
+      }
+    } else {
+      compiledLegacy = compileVariableMappings(variablesConfig);
     }
-  });
+  };
+
+  for (let a = 0; a < annotationData.length; a++) {
+    const annotation = annotationData[a];
+    // Mapping defaults would turn a failed annotation into a plausible low score.
+    if (annotation.error) continue;
+
+    ensureMappings();
+
+    const hasTranscriptWork =
+      transcriptFormulas.length > 0 &&
+      Array.isArray(annotation.transcript_consequences) &&
+      annotation.transcript_consequences.length > 0;
+
+    // Compute scoped aggregates ONCE per annotation and share across annotation + transcript scoring.
+    /** @type {Record<string,unknown>|null} */
+    const aggregateVars =
+      scoped && compiledAggregates && (annotationFormulas.length > 0 || hasTranscriptWork)
+        ? extractCompiledVariables(annotation, compiledAggregates)
+        : null;
+
+    if (annotationFormulas.length > 0) {
+      /** @type {Record<string,unknown>} */
+      const annotationVariables = aggregateVars ? { ...aggregateVars } : {};
+      if (scoped) {
+        if (compiledTranscriptFields) {
+          const prioritized = _findPrioritizedTranscript(annotation);
+          extractCompiledVariables(
+            prioritized || {},
+            compiledTranscriptFields,
+            undefined,
+            annotationVariables
+          );
+        }
+      } else if (compiledLegacy) {
+        extractCompiledVariables(annotation, compiledLegacy, undefined, annotationVariables);
+      }
+
+      if (debugDetailed.enabled)
+        debugDetailed(`Annotation variables: ${JSON.stringify(annotationVariables)}`);
+
+      const annNames = Object.keys(annotationVariables);
+      const annNamesKey = annNames.join('\0');
+      for (let f = 0; f < annotationFormulas.length; f++) {
+        const entry = annotationFormulas[f];
+        checkName(entry.scoreName);
+        const scoreValue = evaluateFormulaEntry(entry, annotationVariables, annNames, annNamesKey);
+        annotation[entry.scoreName] = scoreValue;
+        debugDetailed(`Calculated ${entry.scoreName} for annotation (${typeof scoreValue})`);
+      }
+    }
+
+    if (hasTranscriptWork) {
+      const originalTranscripts = /** @type {import('./dataTypes').Transcript[]} */ (
+        annotation.transcript_consequences
+      );
+      // Transcript objects are shared with the API cache; score copies.
+      const clonedTranscripts = new Array(originalTranscripts.length);
+      for (let t = 0; t < originalTranscripts.length; t++) {
+        const transcript = { ...originalTranscripts[t] };
+        clonedTranscripts[t] = transcript;
+
+        /** @type {Record<string,unknown>} */
+        const transcriptVariables = aggregateVars ? { ...aggregateVars } : {};
+        if (scoped) {
+          if (compiledTranscriptFields) {
+            extractCompiledVariables(
+              transcript,
+              compiledTranscriptFields,
+              undefined,
+              transcriptVariables
+            );
+          }
+        } else if (compiledLegacy) {
+          extractCompiledVariables(transcript, compiledLegacy, annotation, transcriptVariables);
+        }
+
+        if (debugDetailed.enabled)
+          debugDetailed(`Transcript variables: ${JSON.stringify(transcriptVariables)}`);
+
+        const txNames = Object.keys(transcriptVariables);
+        const txNamesKey = txNames.join('\0');
+        for (let f = 0; f < transcriptFormulas.length; f++) {
+          const entry = transcriptFormulas[f];
+          checkName(entry.scoreName);
+          const scoreValue = evaluateFormulaEntry(entry, transcriptVariables, txNames, txNamesKey);
+          transcript[entry.scoreName] = scoreValue;
+          debugDetailed(`Calculated ${entry.scoreName} for transcript (${typeof scoreValue})`);
+        }
+      }
+      annotation.transcript_consequences = clonedTranscripts;
+    }
+  }
 
   return annotationData;
 }
 
 module.exports = {
-  // Export the new functions:
   readScoringConfigFromFiles,
   parseScoringConfig,
-  // Export the rest of the functionality:
   applyScoring,
-  // Export helper functions for testing:
   _findPrioritizedTranscript,
   _extractAnnotationVariables,
   _extractTranscriptVariables,

@@ -10,17 +10,24 @@
  * @module variantLinkerProcessor
  */
 
-// Use fs only if in a Node environment.
+// Use fs only if in a Node environment with an actual writeFileSync implementation
+// (webpack's fs:false stub resolves to an empty object in Web Workers).
 /** @typedef {import('./dataTypes').Annotation} Annotation */
 /** @typedef {Record<string,Record<string,unknown>>} Criteria */
 /** @typedef {import('./analysisTypes').AnalysisResult} AnalysisResult */
 /** @typedef {Criteria|((result:AnalysisResult)=>AnalysisResult)|null|undefined} Filter */
-const fs = typeof window === 'undefined' ? require('fs') : null;
+/** @type {typeof import('fs') | null} */
+let fs = null;
+try {
+  const nodeFs = require('fs');
+  if (typeof nodeFs?.writeFileSync === 'function') fs = nodeFs;
+} catch {
+  fs = null;
+}
 const debug = require('debug')('variant-linker:processor');
 const { vlCsqFormat } = require('./output/vcfFields');
 const {
-  flattenAnnotationData,
-  formatToTabular,
+  formatAnnotationsToTabular,
   getDefaultColumnConfig,
   detectScoringFields,
 } = require('./dataExtractor');
@@ -153,7 +160,11 @@ function jsonApiFilter(data, criteria) {
         if (!Object.hasOwn(conditions, operator)) continue;
         const target = conditions[operator];
         if (Array.isArray(fieldValue)) {
-          if (!fieldValue.some((val) => applyOperator(val, operator, target))) {
+          const isNegation = operator === 'ne' || operator === 'nin';
+          const matched = isNegation
+            ? fieldValue.every((val) => applyOperator(val, operator, target))
+            : fieldValue.some((val) => applyOperator(val, operator, target));
+          if (!matched) {
             return false;
           }
         } else {
@@ -307,16 +318,24 @@ function* jsonPieces(results) {
  */
 function filterAndFormatResults(results, filterParam, format, params = {}) {
   debug('Starting results filtering and formatting');
+  const needsMutation = Boolean(filterParam || params.pickOutput === true);
+  const needsDeepTcClone = typeof filterParam === 'function';
   /** @type {AnalysisResult} */
   let filteredResults = {
     ...results,
     meta: { ...results.meta, stepsPerformed: [...(results.meta?.stepsPerformed || [])] },
-    annotationData: (results.annotationData || []).map((annotation) => ({
-      ...annotation,
-      ...(annotation.transcript_consequences && {
-        transcript_consequences: annotation.transcript_consequences.map((tc) => ({ ...tc })),
-      }),
-    })),
+    annotationData: !needsMutation
+      ? results.annotationData || []
+      : (results.annotationData || []).map((annotation) => ({
+          ...annotation,
+          ...(needsDeepTcClone && annotation.transcript_consequences
+            ? {
+                transcript_consequences: annotation.transcript_consequences.map((tc) => ({
+                  ...tc,
+                })),
+              }
+            : {}),
+        })),
   };
 
   // Apply --pick-output filtering FIRST, before any other filtering
@@ -357,7 +376,7 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
             ` ${newCount} after filtering.`
         );
       }
-    } else if (typeof filterParam === 'object') {
+    } else if (typeof filterParam === 'object' && !Array.isArray(filterParam)) {
       // Separate top-level criteria from transcript_consequences criteria.
       /** @type {Criteria} */
       const topLevelCriteria = {};
@@ -423,7 +442,9 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
     case 'JSON':
       formattedResults = params.jsonPieces
         ? jsonPieces(filteredResults)
-        : JSON.stringify(filteredResults, null, 2);
+        : params.isStreaming
+          ? JSON.stringify(filteredResults)
+          : JSON.stringify(filteredResults, null, 2);
       break;
     case 'CSV':
     case 'TSV': {
@@ -434,55 +455,38 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
         ? filteredResults.annotationData
         : [];
 
-      // *** FIX: Conditionally include inheritance columns ***
-      // Check the flag set in variantLinkerCore.js
       const includeInheritanceCols = Boolean(filteredResults.meta?.inheritanceCalculated);
-      debug(`Include inheritance columns in ${format.toUpperCase()}: ${includeInheritanceCols}`);
-
-      // *** FIX: Conditionally include user feature overlap columns ***
-      // Check if any annotations have user feature overlaps
-      const includeUserFeatureCols = hasUserFeatureOverlaps(annotationToUse);
-      debug(`Include user feature columns in ${format.toUpperCase()}: ${includeUserFeatureCols}`);
-
-      // *** FIX: Conditionally include CNV-specific columns ***
-      // Check if any annotations are CNV variants
-      const includeCnvCols = hasCnvAnnotations(annotationToUse);
-      debug(`Include CNV columns in ${format.toUpperCase()}: ${includeCnvCols}`);
-
-      // *** FIX: Detect and include scoring columns ***
-      // Check for any scoring fields added to the annotation data
-      const scoringFields = detectScoringFields(annotationToUse);
-      debug(
-        `Detected scoring fields in ${format.toUpperCase()}: ${scoringFields.join(', ') || 'none'}`
-      );
-
       const columnConfig =
         params.columnConfig ||
         getDefaultColumnConfig({
           includeInheritance: includeInheritanceCols,
-          includeUserFeatures: includeUserFeatureCols,
-          includeCnv: includeCnvCols,
-          scoringFields: scoringFields,
+          includeUserFeatures: hasUserFeatureOverlaps(annotationToUse),
+          includeCnv: hasCnvAnnotations(annotationToUse),
+          scoringFields: detectScoringFields(annotationToUse),
+          transcriptScoringFields: params.scoringConfig
+            ? [
+                ...new Set(
+                  (params.scoringConfig.formulas?.transcriptLevel || []).flatMap((formula) =>
+                    Object.keys(formula)
+                  )
+                ),
+              ]
+            : [],
         });
 
-      const flatRows = flattenAnnotationData(annotationToUse, columnConfig);
+      const tabular = formatAnnotationsToTabular(annotationToUse, columnConfig, delimiter, params);
 
-      // Check if this is called from streaming mode
       if (params.isStreaming) {
-        // Return structured object for streaming
-        const header = formatToTabular([], columnConfig, delimiter, true, params); // Get only the header
-        const data = formatToTabular(flatRows, columnConfig, delimiter, false, params); // Get only the data rows
-        formattedResults = { header, data };
+        formattedResults = { header: tabular.header, data: tabular.data };
       } else {
-        // Format the flattened data as CSV/TSV
-        formattedResults = formatToTabular(flatRows, columnConfig, delimiter, true, params);
+        formattedResults = tabular.data ? `${tabular.header}\n${tabular.data}` : tabular.header;
       }
 
       // Update meta message
       const inheritanceMsg = includeInheritanceCols ? ' with inheritance columns' : '';
       filteredResults.meta.stepsPerformed.push(
         `Formatted output as ${format.toUpperCase()}${inheritanceMsg} using flatten-by-consequence strategy` +
-          ` with ${flatRows.length} rows`
+          ` with ${tabular.rowCount} rows`
       );
       break;
     }
@@ -519,7 +523,9 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
       validateSchemaOrgOutput(filteredResults);
       formattedResults = params.jsonPieces
         ? jsonPieces(filteredResults)
-        : JSON.stringify(filteredResults, null, 2);
+        : params.isStreaming
+          ? JSON.stringify(filteredResults)
+          : JSON.stringify(filteredResults, null, 2);
       break;
     default:
       throw new Error(

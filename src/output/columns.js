@@ -12,7 +12,7 @@ const { formatUserFeatureOverlaps } = require('../featureAnnotator');
  */
 /**
  * Gets the default column configuration for data extraction.
- * @param {{includeInheritance?:boolean,includeUserFeatures?:boolean,includeCnv?:boolean,scoringFields?:string[]}} options - Optional settings for column generation
+ * @param {{includeInheritance?:boolean,includeUserFeatures?:boolean,includeCnv?:boolean,scoringFields?:string[],transcriptScoringFields?:string[]}} options - Optional settings for column generation
  * @returns {import('../analysisTypes').Column[]} Array of column configuration objects
  */
 function getDefaultColumnConfig(options = {}) {
@@ -21,6 +21,7 @@ function getDefaultColumnConfig(options = {}) {
     includeUserFeatures = false,
     includeCnv = false,
     scoringFields = [],
+    transcriptScoringFields = [],
   } = options;
 
   // Start with core columns that are always included
@@ -188,12 +189,13 @@ function getDefaultColumnConfig(options = {}) {
     },
     {
       header: 'CADD',
-      // CADD scores are often top-level, but check VEP response structure.
-      // If cadd_phred exists within consequence, change isConsequenceLevel to true
-      // Assuming it's annotation level for now based on previous structure.
       path: 'cadd_phred',
-      isConsequenceLevel: false, // This IS annotation level
+      isConsequenceLevel: true,
       defaultValue: '',
+      formatter: (value, _consequence, annotation) =>
+        value !== undefined && value !== null && value !== ''
+          ? value
+          : (annotation?.cadd_phred ?? ''),
     },
     {
       header: 'SIFT',
@@ -271,16 +273,39 @@ function getDefaultColumnConfig(options = {}) {
     );
   }
 
-  // Add scoring columns if provided
+  const existingHeaders = new Set(defaultColumns.map((column) => column.header));
+  /** @param {string} fieldName */
+  const toHeader = (fieldName) =>
+    fieldName
+      .split('_')
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join('');
+
+  // Add annotation-level scoring columns if provided
   if (scoringFields && scoringFields.length > 0) {
     scoringFields.forEach((fieldName) => {
+      const header = toHeader(fieldName);
+      if (existingHeaders.has(header)) return;
+      existingHeaders.add(header);
       defaultColumns.push({
-        header: fieldName
-          .split('_')
-          .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-          .join(''),
+        header,
         path: fieldName,
-        isConsequenceLevel: false, // Scoring fields are typically annotation-level
+        isConsequenceLevel: false,
+        defaultValue: '',
+      });
+    });
+  }
+
+  // Add transcript-level scoring columns if provided
+  if (transcriptScoringFields && transcriptScoringFields.length > 0) {
+    transcriptScoringFields.forEach((fieldName) => {
+      const header = toHeader(fieldName);
+      if (existingHeaders.has(header)) return;
+      existingHeaders.add(header);
+      defaultColumns.push({
+        header,
+        path: fieldName,
+        isConsequenceLevel: true,
         defaultValue: '',
       });
     });

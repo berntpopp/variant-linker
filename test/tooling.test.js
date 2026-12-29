@@ -11,13 +11,16 @@ describe('Physical source line limit', () => {
   beforeEach(() => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'variant-linker-loc-'));
   });
-  afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
+  afterEach(() => {
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+  });
 
   function check(lines, ending = '\n') {
     const file = path.join(directory, 'sample.js');
     fs.writeFileSync(file, Array(lines).fill('// line').join(ending) + ending);
     return spawnSync(process.execPath, [path.resolve('scripts/check-loc.cjs'), file], {
       encoding: 'utf8',
+      timeout: 15000,
     });
   }
 

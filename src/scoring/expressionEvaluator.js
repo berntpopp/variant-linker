@@ -27,14 +27,16 @@ const math = {
 /** @type {Record<string,number>} */
 const constants = { PI: Math.PI, E: Math.E, LN2: Math.LN2, LN10: Math.LN10, SQRT2: Math.SQRT2 };
 
-/** Evaluate a restricted expression against data; cached syntax never retains values.
- * @param {string} source @param {Record<string,unknown>} variables @returns {unknown}
+/** Parse and cache a restricted expression against a fixed list of variable names.
+ * Cached syntax never retains values.
+ * @param {string} source @param {string[]} names @returns {import('acorn').Program}
  */
-function evaluateExpression(source, variables) {
-  const names = Object.keys(variables);
+function compileExpression(source, names) {
   if (source.length > limits.maxSourceLength)
     throw new Error('Scoring source length limit exceeded');
-  if (names.length > limits.maxVariables || names.join('').length > limits.maxVariableNameLength)
+  let totalNameLength = 0;
+  for (let i = 0; i < names.length; i++) totalNameLength += names[i].length;
+  if (names.length > limits.maxVariables || totalNameLength > limits.maxVariableNameLength)
     throw new Error('Scoring variable size limit exceeded');
   const key = JSON.stringify([source, names]);
   let program = cache.get(key);
@@ -49,11 +51,26 @@ function evaluateExpression(source, variables) {
     cache.set(key, program);
   }
   if (program instanceof Error) throw program;
+  return program;
+}
+
+/** Evaluate a pre-compiled expression program against variable values.
+ * @param {import('acorn').Program} program
+ * @param {Record<string,unknown>} variables
+ * @param {string[]} [names]
+ * @returns {unknown}
+ */
+function evaluateCompiled(program, variables, names = Object.keys(variables)) {
   const budget = { remaining: limits.maxOperations, depth: 0 };
   spend(budget, names.length);
-  const scope = new Map(names.map((name) => [name, read(variables, name)]));
-  /** @type {WeakMap<object,Closure>} */
-  const closures = new WeakMap();
+  /** @type {Scope} */
+  const scope = new Map();
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    scope.set(name, read(variables, name));
+  }
+  /** @type {WeakMap<object,Closure>|null} */
+  let closures = null;
   /** @param {unknown} value @returns {number} */
   const numeric = (value) => Number(primitive(value, budget));
   /** @param {unknown} value @returns {string} */
@@ -62,7 +79,8 @@ function evaluateExpression(source, variables) {
   /** @param {unknown} callback @param {unknown[]} args @returns {unknown} */
   function invoke(callback, args) {
     spend(budget);
-    const closure = callback && typeof callback === 'object' ? closures.get(callback) : undefined;
+    const closure =
+      closures && callback && typeof callback === 'object' ? closures.get(callback) : undefined;
     if (!closure) throw new Error('Scoring callback must be an expression arrow');
     spend(budget, closure.scope.size);
     const local = new Map(closure.scope);
@@ -272,6 +290,7 @@ function evaluateExpression(source, variables) {
           );
         case 'ArrowFunctionExpression': {
           spend(budget, local.size);
+          closures ||= new WeakMap();
           const token = Object.create(null);
           closures.set(token, { node, scope: new Map(local) });
           return token;
@@ -287,4 +306,14 @@ function evaluateExpression(source, variables) {
   }
   return evaluate(program, scope);
 }
-module.exports = { evaluateExpression };
+
+/** Evaluate a restricted expression against data; cached syntax never retains values.
+ * @param {string} source @param {Record<string,unknown>} variables @returns {unknown}
+ */
+function evaluateExpression(source, variables) {
+  const names = Object.keys(variables);
+  const program = compileExpression(source, names);
+  return evaluateCompiled(program, variables, names);
+}
+
+module.exports = { evaluateExpression, compileExpression, evaluateCompiled };

@@ -7,10 +7,53 @@
 'use strict';
 
 const debug = require('debug')('variant-linker:data-extractor');
-// Removed: const { formatAnnotationsToVcf } = require('./vcfFormatter'); // Breaks circular dependency
 const { getDefaultColumnConfig } = require('./output/columns');
 const { formatVcfCsqString } = require('./output/csq');
-const { formatToTabular } = require('./output/tabular');
+const { formatToTabular, serializeCell } = require('./output/tabular');
+
+// Standard VEP and internal metadata fields excluded from detected scoring columns.
+const STANDARD_ANNOTATION_FIELDS = new Set([
+  'input',
+  'originalInput',
+  'inputFormat',
+  'variantKey',
+  'originalVariantKey',
+  'seq_region_name',
+  'start',
+  'end',
+  'strand',
+  'allele_string',
+  'most_severe_consequence',
+  'transcript_consequences',
+  'colocated_variants',
+  'regulatory_feature_consequences',
+  'motif_feature_consequences',
+  'intergenic_consequences',
+  'id',
+  'assembly_name',
+  'ancestral',
+  'minor_allele',
+  'minor_allele_freq',
+  'pubmed',
+  'failed',
+  'somatic',
+  'frequencies',
+  'existing_variation',
+  'error',
+  'warning',
+  'deducedInheritancePattern',
+  'recoderData',
+  'allele',
+  'vcfString',
+  'vcfInfo',
+  'liftedFrom',
+  'cadd_phred',
+  'gene_symbol',
+  'phenotypes',
+  'dosage_sensitivity',
+  'userFeatureOverlaps',
+  'user_feature_overlap',
+]);
 
 /**
  * Detects scoring fields present in annotation data.
@@ -25,46 +68,6 @@ function detectScoringFields(annotationData) {
     return [];
   }
 
-  // Standard VEP fields that should be excluded
-  const standardFields = new Set([
-    'input',
-    'originalInput',
-    'inputFormat',
-    'variantKey',
-    'originalVariantKey',
-    'seq_region_name',
-    'start',
-    'end',
-    'strand',
-    'allele_string',
-    'most_severe_consequence',
-    'transcript_consequences',
-    'colocated_variants',
-    'regulatory_feature_consequences',
-    'motif_feature_consequences',
-    'intergenic_consequences',
-    'id',
-    'assembly_name',
-    'ancestral',
-    'minor_allele',
-    'minor_allele_freq',
-    'pubmed',
-    'failed',
-    'somatic',
-    'frequencies',
-    'existing_variation',
-    'error',
-    'warning',
-    'deducedInheritancePattern',
-    'recoderData',
-    'allele',
-    'vcfString',
-    'phenotypes',
-    'dosage_sensitivity',
-    'userFeatureOverlaps',
-    'user_feature_overlap',
-  ]);
-
   const scoringFields = new Set();
 
   // Check first few annotations for scoring fields; failed annotations carry no scores
@@ -72,9 +75,7 @@ function detectScoringFields(annotationData) {
   for (const annotation of samples) {
     if (annotation && typeof annotation === 'object') {
       Object.keys(annotation).forEach((key) => {
-        if (!standardFields.has(key) && !key.startsWith('_')) {
-          // Check if it looks like a scoring field (typically ends with _score or contains score)
-          // or is a field added by scoring formulas
+        if (!STANDARD_ANNOTATION_FIELDS.has(key) && !key.startsWith('_')) {
           scoringFields.add(key);
         }
       });
@@ -90,9 +91,10 @@ function detectScoringFields(annotationData) {
  *
  * @param {unknown} dataObject - The object to extract data from
  * @param {Pick<import('./analysisTypes').Column,'path'|'defaultValue'|'formatter'>} fieldConfig - Configuration for the field to extract
+ * @param {import('./dataTypes').Annotation} [parent] - Optional parent annotation for consequence-level fallbacks
  * @returns {unknown} The extracted and formatted value
  */
-function extractField(dataObject, fieldConfig) {
+function extractField(dataObject, fieldConfig, parent) {
   if (!dataObject || typeof dataObject !== 'object' || !fieldConfig || !fieldConfig.path) {
     return fieldConfig?.defaultValue || '';
   }
@@ -100,13 +102,13 @@ function extractField(dataObject, fieldConfig) {
   const source = /** @type {Record<string,unknown>} */ (dataObject);
   // Handle simple paths without dots
   if (!fieldConfig.path.includes('.')) {
-    const value = /** @type {Record<string,unknown>} */ (dataObject)[fieldConfig.path];
+    const value = source[fieldConfig.path];
     if (value === undefined || value === null) {
       return fieldConfig.formatter
-        ? fieldConfig.formatter(fieldConfig.defaultValue, source)
+        ? fieldConfig.formatter(fieldConfig.defaultValue, source, parent)
         : fieldConfig.defaultValue;
     }
-    return fieldConfig.formatter ? fieldConfig.formatter(value, source) : value;
+    return fieldConfig.formatter ? fieldConfig.formatter(value, source, parent) : value;
   }
 
   // Handle nested paths with dot notation
@@ -124,33 +126,25 @@ function extractField(dataObject, fieldConfig) {
     if (part === '*') {
       wildcardMode = true;
       if (!Array.isArray(current)) {
-        // If path expects an array but current is not, return default value
         return fieldConfig.defaultValue;
       }
 
-      // Get the subpath remaining
       const subpath = parts.slice(i + 1).join('.');
       if (!subpath) {
-        // If '*' is the last part, return the array itself
         results = current;
         break;
       }
 
-      // For each array item, recursively extract the remaining path
       for (const item of current) {
         const subConfig = {
           path: subpath,
-          defaultValue: fieldConfig.defaultValue, // Propagate defaultValue
+          defaultValue: fieldConfig.defaultValue,
         };
-        const extracted = extractField(item, subConfig);
-        // Only push non-default values? Or handle default at the end?
-        // Let's push all extracted values and handle defaults later if needed
-        results.push(extracted);
+        results.push(extractField(item, subConfig, parent));
       }
-      break; // Exit the loop after processing the wildcard level
+      break;
     }
 
-    // Move to the next part of the path
     if (current === undefined || current === null || typeof current !== 'object') {
       return fieldConfig.defaultValue;
     }
@@ -158,24 +152,48 @@ function extractField(dataObject, fieldConfig) {
     current = /** @type {Record<string,unknown>} */ (current)[part];
   }
 
-  // Handle wildcard results
   if (wildcardMode) {
-    // Filter out default values IF the defaultValue itself isn't what we want
-    // This is complex; let's return the raw results for now.
-    // The formatter can handle filtering if needed.
     if (results.length === 0) {
       return fieldConfig.defaultValue;
     }
-    // Apply formatter if present, otherwise return the array of results
-    return fieldConfig.formatter ? fieldConfig.formatter(results, source) : results;
+    return fieldConfig.formatter ? fieldConfig.formatter(results, source, parent) : results;
   }
 
-  // Handle regular path result
   if (current === undefined || current === null) {
     return fieldConfig.defaultValue;
   }
 
-  return fieldConfig.formatter ? fieldConfig.formatter(current, source) : current;
+  return fieldConfig.formatter ? fieldConfig.formatter(current, source, parent) : current;
+}
+
+/**
+ * Partition columns once into top-level and consequence-level arrays with their indices.
+ * @param {import('./analysisTypes').Column[]} columnConfig
+ */
+function partitionColumns(columnConfig) {
+  /** @type {{index: number, config: import('./analysisTypes').Column}[]} */
+  const topColumns = [];
+  /** @type {{index: number, config: import('./analysisTypes').Column}[]} */
+  const consequenceColumns = [];
+  for (let i = 0; i < columnConfig.length; i++) {
+    const config = columnConfig[i];
+    if (config.isConsequenceLevel) consequenceColumns.push({ index: i, config });
+    else topColumns.push({ index: i, config });
+  }
+  return { topColumns, consequenceColumns };
+}
+
+/**
+ * Resolve default consequence value, preserving CADD top-level fallback when no consequences exist.
+ * @param {import('./analysisTypes').Column} config
+ * @param {import('./dataTypes').Annotation} annotation
+ * @returns {unknown}
+ */
+function fallbackConsequenceValue(config, annotation) {
+  if (config.path === 'cadd_phred' && annotation.cadd_phred !== undefined) {
+    return annotation.cadd_phred;
+  }
+  return config.defaultValue;
 }
 
 /**
@@ -192,51 +210,37 @@ function flattenAnnotationData(annotationData, columnConfig = getDefaultColumnCo
     return [];
   }
 
+  const { topColumns, consequenceColumns } = partitionColumns(columnConfig);
   const flatRows = [];
   debug(`Flattening ${annotationData.length} annotation(s)`);
 
-  for (const annotation of annotationData) {
-    // Extract top-level fields (non-consequence level)
+  for (let a = 0; a < annotationData.length; a++) {
+    const annotation = annotationData[a];
     /** @type {Record<string,unknown>} */
     const topLevelData = {};
 
-    columnConfig
-      .filter((config) => !config.isConsequenceLevel)
-      .forEach((config) => {
-        topLevelData[config.header] = extractField(annotation, config);
-      });
+    for (let i = 0; i < topColumns.length; i++) {
+      const config = topColumns[i].config;
+      topLevelData[config.header] = extractField(annotation, config);
+    }
 
-    // Process transcript consequences if they exist
-    const hasConsequences =
-      annotation.transcript_consequences &&
-      Array.isArray(annotation.transcript_consequences) &&
-      annotation.transcript_consequences.length > 0;
-
-    if (hasConsequences) {
-      // Create rows from consequence data
-      for (const consequence of annotation.transcript_consequences || []) {
+    const consequences = annotation.transcript_consequences;
+    if (Array.isArray(consequences) && consequences.length > 0) {
+      for (let c = 0; c < consequences.length; c++) {
+        const consequence = consequences[c];
         const rowData = { ...topLevelData };
-
-        // Add consequence-level fields
-        columnConfig
-          .filter((config) => config.isConsequenceLevel)
-          .forEach((config) => {
-            // Pass the consequence object to extractField
-            rowData[config.header] = extractField(consequence, config);
-          });
-
+        for (let i = 0; i < consequenceColumns.length; i++) {
+          const config = consequenceColumns[i].config;
+          rowData[config.header] = extractField(consequence, config, annotation);
+        }
         flatRows.push(rowData);
       }
     } else {
-      // For variants without consequences, create row with default consequence values
       const rowData = { ...topLevelData };
-
-      columnConfig
-        .filter((config) => config.isConsequenceLevel)
-        .forEach((config) => {
-          rowData[config.header] = config.defaultValue;
-        });
-
+      for (let i = 0; i < consequenceColumns.length; i++) {
+        const config = consequenceColumns[i].config;
+        rowData[config.header] = fallbackConsequenceValue(config, annotation);
+      }
       flatRows.push(rowData);
     }
   }
@@ -245,11 +249,80 @@ function flattenAnnotationData(annotationData, columnConfig = getDefaultColumnCo
   return flatRows;
 }
 
+/**
+ * Formats annotations directly to CSV/TSV lines without materializing intermediate row objects,
+ * pre-serializing annotation-level cells once per variant.
+ *
+ * @param {import('./dataTypes').Annotation[]} annotationData
+ * @param {import('./analysisTypes').Column[]} columnConfig
+ * @param {string} delimiter
+ * @param {import('./output/tabular').TabularOptions} [options]
+ * @returns {{header: string, data: string, rowCount: number}}
+ */
+function formatAnnotationsToTabular(
+  annotationData,
+  columnConfig = getDefaultColumnConfig(),
+  delimiter = ',',
+  options = {}
+) {
+  const colCount = columnConfig.length;
+  const headerCells = new Array(colCount);
+  for (let i = 0; i < colCount; i++) {
+    headerCells[i] = serializeCell(columnConfig[i].header, delimiter, options);
+  }
+  const header = headerCells.join(delimiter);
+
+  if (!Array.isArray(annotationData) || annotationData.length === 0) {
+    return { header, data: '', rowCount: 0 };
+  }
+
+  const { topColumns, consequenceColumns } = partitionColumns(columnConfig);
+  const dataLines = [];
+  const rowCells = new Array(colCount);
+
+  for (let a = 0; a < annotationData.length; a++) {
+    const annotation = annotationData[a];
+    for (let i = 0; i < topColumns.length; i++) {
+      const { index, config } = topColumns[i];
+      rowCells[index] = serializeCell(extractField(annotation, config), delimiter, options);
+    }
+
+    const consequences = annotation.transcript_consequences;
+    if (Array.isArray(consequences) && consequences.length > 0) {
+      for (let c = 0; c < consequences.length; c++) {
+        const consequence = consequences[c];
+        for (let i = 0; i < consequenceColumns.length; i++) {
+          const { index, config } = consequenceColumns[i];
+          rowCells[index] = serializeCell(
+            extractField(consequence, config, annotation),
+            delimiter,
+            options
+          );
+        }
+        dataLines.push(rowCells.join(delimiter));
+      }
+    } else {
+      for (let i = 0; i < consequenceColumns.length; i++) {
+        const { index, config } = consequenceColumns[i];
+        rowCells[index] = serializeCell(
+          fallbackConsequenceValue(config, annotation),
+          delimiter,
+          options
+        );
+      }
+      dataLines.push(rowCells.join(delimiter));
+    }
+  }
+
+  return { header, data: dataLines.join('\n'), rowCount: dataLines.length };
+}
+
 module.exports = {
   extractField,
   flattenAnnotationData,
+  formatAnnotationsToTabular,
   formatToTabular,
-  formatVcfCsqString, // Export the function
-  getDefaultColumnConfig, // Export the function
-  detectScoringFields, // Export the new function
+  formatVcfCsqString,
+  getDefaultColumnConfig,
+  detectScoringFields,
 };

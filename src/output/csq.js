@@ -2,42 +2,40 @@
 const debug = require('debug')('variant-linker:csq');
 
 /**
- * Maps VCF CSQ field names (VEP style) to paths within the annotation object
- * or provides special handling logic.
+ * Maps VCF CSQ field names (VEP style) to extractors over (annotation, alt, consequence).
  * Values come only from the transcript being formatted; a missing value stays empty, as in VEP.
  */
-/** @type {Record<string,(annotation: import('../dataTypes').Annotation & {current_consequence?:import('../dataTypes').Transcript}, alt: string) => unknown>} */
+/** @type {Record<string,(annotation: import('../dataTypes').Annotation, alt: string, consequence?: import('../dataTypes').Transcript) => unknown>} */
 const csqFieldMapping = {
-  Allele: (ann, alt) => alt || '', // Special case: Use provided ALT
-  Consequence: (ann) => ann.current_consequence?.consequence_terms?.join('&'),
-  IMPACT: (ann) => ann.current_consequence?.impact,
-  SYMBOL: (ann) => ann.current_consequence?.gene_symbol,
-  Gene: (ann) => ann.current_consequence?.gene_id,
-  Feature_type: (ann) => ann.current_consequence?.feature_type,
-  Feature: (ann) => ann.current_consequence?.transcript_id,
-  BIOTYPE: (ann) => ann.current_consequence?.biotype,
-  HGVSc: (ann) => ann.current_consequence?.hgvsc,
-  HGVSp: (ann) => ann.current_consequence?.hgvsp,
-  Protein_position: (ann) => {
-    const { protein_start: start, protein_end: end } = ann.current_consequence || {};
-    return start ? `${start}-${end || start}` : '';
+  Allele: (_ann, alt) => alt || '', // Special case: Use provided ALT
+  Consequence: (_ann, _alt, tc) => tc?.consequence_terms?.join('&'),
+  IMPACT: (_ann, _alt, tc) => tc?.impact,
+  SYMBOL: (_ann, _alt, tc) => tc?.gene_symbol,
+  Gene: (_ann, _alt, tc) => tc?.gene_id,
+  Feature_type: (_ann, _alt, tc) => tc?.feature_type,
+  Feature: (_ann, _alt, tc) => tc?.transcript_id,
+  BIOTYPE: (_ann, _alt, tc) => tc?.biotype,
+  HGVSc: (_ann, _alt, tc) => tc?.hgvsc,
+  HGVSp: (_ann, _alt, tc) => tc?.hgvsp,
+  Protein_position: (_ann, _alt, tc) => {
+    const start = tc?.protein_start;
+    return start ? `${start}-${tc?.protein_end || start}` : '';
   },
-  Amino_acids: (ann) => ann.current_consequence?.amino_acids,
-  Codons: (ann) => ann.current_consequence?.codons,
+  Amino_acids: (_ann, _alt, tc) => tc?.amino_acids,
+  Codons: (_ann, _alt, tc) => tc?.codons,
   Existing_variation: (ann) =>
     Array.isArray(ann?.existing_variation)
       ? ann.existing_variation.join('&')
       : ann?.existing_variation || '',
-  SIFT: (ann) => ann.current_consequence?.sift_prediction,
-  PolyPhen: (ann) => ann.current_consequence?.polyphen_prediction,
-  // Add mappings for other VEP fields if needed
+  SIFT: (_ann, _alt, tc) => tc?.sift_prediction,
+  PolyPhen: (_ann, _alt, tc) => tc?.polyphen_prediction,
 };
 
 /**
  * Formats a single annotation object into a VCF CSQ string field value.
  * Generates a comma-separated list of CSQ strings, one for each transcript consequence.
  *
- * @param {import('../dataTypes').Annotation & {current_consequence?:import('../dataTypes').Transcript}} annotation - The annotation object (usually from VEP results).
+ * @param {import('../dataTypes').Annotation} annotation - The annotation object (usually from VEP results).
  * @param {Array<string>} csqFormatFields - An array of CSQ field names in the desired order
  *   (e.g., from vlCsqFormat in processor).
  * @param {string} altAllele - The specific ALT allele this consequence pertains to.
@@ -49,52 +47,55 @@ function formatVcfCsqString(annotation, csqFormatFields, altAllele) {
     return '';
   }
 
-  // Check if there are any consequences before generating CSQ string
-  if (!annotation.transcript_consequences || annotation.transcript_consequences.length === 0) {
+  const consequences = annotation.transcript_consequences;
+  if (!consequences || consequences.length === 0) {
     return '';
   }
 
-  // Generate a CSQ string for each transcript consequence
-  const csqStrings = annotation.transcript_consequences.map((consequence) => {
-    const values = csqFormatFields.map((fieldName) => {
-      const handler = csqFieldMapping[fieldName];
+  const fieldCount = csqFormatFields.length;
+  const handlers = new Array(fieldCount);
+  const lowerNames = new Array(fieldCount);
+  for (let i = 0; i < fieldCount; i++) {
+    const fieldName = csqFormatFields[i];
+    const handler = Object.hasOwn(csqFieldMapping, fieldName)
+      ? csqFieldMapping[fieldName]
+      : undefined;
+    handlers[i] = handler;
+    lowerNames[i] = handler ? '' : fieldName.toLowerCase();
+  }
+
+  const csqStrings = new Array(consequences.length);
+  const values = new Array(fieldCount);
+
+  for (let c = 0; c < consequences.length; c++) {
+    const consequence = consequences[c];
+    for (let i = 0; i < fieldCount; i++) {
+      const handler = handlers[i];
       /** @type {unknown} */
       let value;
-      if (typeof handler === 'function') {
-        const contextWithCurrentConsequence = {
-          ...annotation,
-          current_consequence: consequence,
-        };
-        value = handler(contextWithCurrentConsequence, altAllele);
+      if (handler) {
+        value = handler(annotation, altAllele, consequence);
       } else {
-        // Basic fallback: Look for a direct property match (lowercase) in the consequence itself first
-        value =
-          consequence[fieldName.toLowerCase()] !== undefined
-            ? consequence[fieldName.toLowerCase()]
-            : annotation[fieldName.toLowerCase()] || ''; // Fallback to top-level annotation
-
-        // Only log warning if data is expected but not found
-        if (value === '') {
+        const lower = lowerNames[i];
+        value = consequence[lower] !== undefined ? consequence[lower] : annotation[lower] || '';
+        if (value === '' && debug.enabled) {
           debug(
-            `Warning: No specific CSQ handler or direct property found for field '${fieldName}'. ` +
+            `Warning: No specific CSQ handler or direct property found for field '${csqFormatFields[i]}'. ` +
               'Using empty string.'
           );
         }
       }
 
-      // Ensure value is a string and handle null/undefined
-      const text = value === null || value === undefined ? '' : String(value);
+      if (value === null || value === undefined || value === '') {
+        values[i] = '';
+      } else {
+        const text = String(value);
+        values[i] = text ? encodeURIComponent(text) : '';
+      }
+    }
+    csqStrings[c] = values.join('|');
+  }
 
-      // VEP standard: URL-encode potentially problematic characters like pipe (|), comma (,), semicolon (;)
-      // Use encodeURIComponent for broader safety, although VEP's exact encoding might differ slightly.
-      // Avoid encoding empty strings.
-      return text ? encodeURIComponent(text) : '';
-    });
-
-    return values.join('|'); // Pipe-separate fields within a single CSQ string
-  });
-
-  // Comma-separate the CSQ strings for different consequences
   return csqStrings.join(',');
 }
 

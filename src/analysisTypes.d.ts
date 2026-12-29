@@ -25,7 +25,7 @@ export interface Column {
   path: string;
   isConsequenceLevel?: boolean;
   defaultValue?: unknown;
-  formatter?: (value: unknown, annotation?: Annotation) => unknown;
+  formatter?: (value: unknown, annotation?: Annotation, parent?: Annotation) => unknown;
 }
 export interface LiftoverMeta {
   status: string;
@@ -59,7 +59,6 @@ export interface AnalysisParams extends FeatureParams {
   scoring_config_path?: string;
   liftoverMeta?: Record<string, LiftoverMeta>;
   originalToLiftedMap?: Record<string, string>;
-  _transcriptVersionFallback?: TranscriptFallback;
   columnConfig?: Column[];
   spreadsheetSafe?: boolean;
   jsonPieces?: boolean;

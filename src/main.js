@@ -27,31 +27,37 @@ async function main() {
     if (details.build.length) console.log('Build Metadata: ' + details.build.join('.'));
     return;
   }
-  const params = mergeParams(readConfigFile(argv.config), argv);
-  if (params.debug && params.debug > 0) enableDebugging(params.debug, params.log_file);
-  params.assembly = params.assembly || defaults.assembly;
-  params.proxyConfig = params.proxy ? parseProxyConfig(params.proxy, params.proxyAuth) : null;
-  params.requestOptions = {
-    ...params.requestOptions,
-    ...(params.apiBaseUrl || params.requestOptions?.baseUrl || process.env.ENSEMBL_BASE_URL
-      ? {
-          baseUrl:
-            params.apiBaseUrl || params.requestOptions?.baseUrl || process.env.ENSEMBL_BASE_URL,
-        }
-      : {}),
-    ...(params.apiTimeout !== undefined ? { timeoutMs: params.apiTimeout } : {}),
-    ...(params.apiConcurrency !== undefined ? { postConcurrency: params.apiConcurrency } : {}),
-  };
-  params.isStreaming =
-    !params.variant &&
-    !params.variants &&
-    !params.variantsFile &&
-    !params.vcfInput &&
-    !process.stdin.isTTY;
-  validateParams(params);
-  if (params.stream) await processVcfStream(params);
-  else if (params.isStreaming) await processStream(params);
-  else await processFileBased(params);
+  const configParams = readConfigFile(argv.config);
+  const explicitAssembly = argv.assembly ?? configParams.assembly;
+  const params = mergeParams(configParams, argv);
+  const closeDebugLog =
+    params.debug && params.debug > 0 ? enableDebugging(params.debug, params.log_file) : null;
+  try {
+    params.assembly = params.assembly || defaults.assembly;
+    params.proxyConfig = params.proxy ? parseProxyConfig(params.proxy, params.proxyAuth) : null;
+    const baseUrl =
+      params.apiBaseUrl ||
+      params.requestOptions?.baseUrl ||
+      (!explicitAssembly ? process.env.ENSEMBL_BASE_URL : undefined);
+    params.requestOptions = {
+      ...params.requestOptions,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(params.apiTimeout !== undefined ? { timeoutMs: params.apiTimeout } : {}),
+      ...(params.apiConcurrency !== undefined ? { postConcurrency: params.apiConcurrency } : {}),
+    };
+    params.isStreaming =
+      !params.variant &&
+      !params.variants &&
+      !params.variantsFile &&
+      !params.vcfInput &&
+      !process.stdin.isTTY;
+    validateParams(params);
+    if (params.stream) await processVcfStream(params);
+    else if (params.isStreaming) await processStream(params);
+    else await processFileBased(params);
+  } finally {
+    if (closeDebugLog) await closeDebugLog();
+  }
 }
 main().catch((error) => {
   handleError(error);

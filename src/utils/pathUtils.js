@@ -10,41 +10,42 @@ const debug = require('debug')('variant-linker:detailed');
 const debugAll = require('debug')('variant-linker:all');
 
 /**
- * Gets a value from an object using dot notation path.
+ * Traverses an object using pre-split dot-notation path segments.
  * Supports wildcard (*) for array iteration and object traversal.
  *
  * @param {unknown} obj - The object to extract value from
- * @param {string} path - The dot notation path (e.g., "field.subfield" or "array.*.property")
- * @param {Record<string,unknown>} [context] - Optional context object to fall back to if path not found in obj
+ * @param {readonly string[]} parts - Pre-split path segments
+ * @param {Record<string,unknown>} [context] - Optional context object to fall back to
+ * @param {number} [startIndex] - Index into `parts` to begin traversal
  * @returns {unknown} The value at the path, or undefined if not found
  */
-function getValueByPath(obj, path, context) {
-  if (!path) return obj;
-  const parts = path.split('.');
+function getValueByParts(obj, parts, context, startIndex = 0) {
   let value = obj;
 
-  for (let i = 0; i < parts.length; i++) {
+  for (let i = startIndex; i < parts.length; i++) {
     const part = parts[i];
     if (part === '*') {
+      const nextIndex = i + 1;
       if (Array.isArray(value)) {
         if (debug.enabled) debug(`Wildcard found, iterating over array: ${JSON.stringify(value)}`);
-        const remainder = parts.slice(i + 1).join('.');
-        const results = value
-          .map((item) => getValueByPath(item, remainder, context))
-          .filter((v) => v !== null && v !== undefined);
+        const results = [];
+        for (let j = 0; j < value.length; j++) {
+          const v =
+            nextIndex < parts.length
+              ? getValueByParts(value[j], parts, context, nextIndex)
+              : value[j];
+          if (v !== null && v !== undefined) results.push(v);
+        }
         return results.length === 1 ? results[0] : results;
       } else if (value && typeof value === 'object') {
         if (debug.enabled)
           debug(`Wildcard encountered but value is not an array: ${JSON.stringify(value)}`);
-        const remainder = parts.slice(i + 1).join('.');
         const results = [];
         for (const key in value) {
           if (Object.prototype.hasOwnProperty.call(value, key)) {
-            const nestedValue = getValueByPath(
-              /** @type {Record<string,unknown>} */ (value)[key],
-              remainder,
-              context
-            );
+            const entry = /** @type {Record<string,unknown>} */ (value)[key];
+            const nestedValue =
+              nextIndex < parts.length ? getValueByParts(entry, parts, context, nextIndex) : entry;
             if (nestedValue !== undefined) {
               results.push(nestedValue);
             }
@@ -63,7 +64,6 @@ function getValueByPath(obj, path, context) {
       value = context[part];
       if (debug.enabled) debug(`Using context for part ${part}; value: ${JSON.stringify(value)}`);
     } else {
-      // Log part not found in debug mode
       debugAll(`Part not found: ${part}`);
       return undefined;
     }
@@ -73,6 +73,36 @@ function getValueByPath(obj, path, context) {
   return value;
 }
 
+/**
+ * Gets a value from an object using dot notation path.
+ * Supports wildcard (*) for array iteration and object traversal.
+ *
+ * @param {unknown} obj - The object to extract value from
+ * @param {string} path - The dot notation path (e.g., "field.subfield" or "array.*.property")
+ * @param {Record<string,unknown>} [context] - Optional context object to fall back to if path not found in obj
+ * @returns {unknown} The value at the path, or undefined if not found
+ */
+function getValueByPath(obj, path, context) {
+  if (!path) return obj;
+  if (!path.includes('.')) {
+    if (path === '*') return getValueByParts(obj, ['*'], context, 0);
+    if (obj && Object.prototype.hasOwnProperty.call(obj, path)) {
+      const value = /** @type {Record<string,unknown>} */ (obj)[path];
+      if (debugAll.enabled) debugAll(`Final value: ${JSON.stringify(value)}`);
+      return value;
+    }
+    if (context && Object.prototype.hasOwnProperty.call(context, path)) {
+      const value = context[path];
+      if (debugAll.enabled) debugAll(`Final value: ${JSON.stringify(value)}`);
+      return value;
+    }
+    debugAll(`Part not found: ${path}`);
+    return undefined;
+  }
+  return getValueByParts(obj, path.split('.'), context, 0);
+}
+
 module.exports = {
   getValueByPath,
+  getValueByParts,
 };

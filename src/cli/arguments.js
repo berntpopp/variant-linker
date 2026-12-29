@@ -1,6 +1,11 @@
 'use strict';
 const yargs = require('yargs');
 const packageJson = require('../../package.json');
+const apiConfig = require('../../config/apiConfig.json');
+const concurrencyChoices = Array.from(
+  { length: apiConfig.requests.maxPostConcurrency },
+  (_value, index) => index + 1
+);
 /** @param {string[]} rawArgs @returns {import('../analysisTypes').CliParams} */
 function parseArguments(rawArgs) {
   // yargs 18 removed the module-level singleton, so the no-parameter guard below reaches
@@ -15,9 +20,9 @@ function parseArguments(rawArgs) {
         type: 'number',
       })
       .option('api-concurrency', {
-        description: 'Maximum concurrent POST batches (1 or 2)',
+        description: `Maximum concurrent POST batches (${concurrencyChoices.join(' or ')})`,
         type: 'number',
-        choices: [1, 2],
+        choices: concurrencyChoices,
       })
       .option('variant', {
         alias: 'v',
@@ -200,15 +205,20 @@ function parseArguments(rawArgs) {
       .alias('version', 'V')
       .showHelpOnFail(true)
       .check((argv) => {
-        // Show help if no parameters provided and not called with specific flags like --version or --help
+        // Show help if no parameters provided on an interactive terminal and not called with help/version flags
         const helpOrVersionFlags = ['h', 'help', 'V', 'version', 'sv', 'semver'];
         const hasOtherFlags = Object.keys(argv).some(
-          (key) => !helpOrVersionFlags.includes(key) && key !== '_' && key !== '$0'
+          (key) =>
+            !helpOrVersionFlags.includes(key) &&
+            key !== '_' &&
+            key !== '$0' &&
+            !(key === 'debug' && argv.debug === 0)
         );
 
-        if (process.argv.length <= 2 && !hasOtherFlags) {
-          cli.showHelp();
-          return false;
+        if (rawArgs.length === 0 && !hasOtherFlags && process.stdin.isTTY) {
+          throw new Error(
+            'No arguments provided. Specify an input source or pipe variants to stdin.'
+          );
         }
         return true;
       })

@@ -51,7 +51,7 @@ function parseOptions(args) {
     })
     .option('api-concurrency', {
       type: 'number',
-      choices: [1, 2],
+      choices: Array.from({ length: requests.maxPostConcurrency }, (_value, index) => index + 1),
       default: requests.postConcurrency,
       description: 'Maximum concurrent POST batches',
     })
