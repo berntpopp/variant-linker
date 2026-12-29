@@ -21,7 +21,7 @@ Cache configuration is defined in `config/apiConfig.json`:
 {
   "cache": {
     "memory": {
-      "maxSize": 100,
+      "maxSize": 10000,
       "maxBytes": 67108864,
       "ttl": 300000
     },
@@ -40,7 +40,7 @@ Cache configuration is defined in `config/apiConfig.json`:
 
 ### Memory Cache Options
 
-- **`maxSize`**: Maximum number of entries in memory cache (default: `100`)
+- **`maxSize`**: Maximum number of entries in memory cache (default: `10000`, bounded by `maxBytes`)
 - **`maxBytes`**: Maximum estimated memory footprint in bytes (default: `67108864` = 64 MiB)
 - **`ttl`**: Default time-to-live in milliseconds (default: `300000` = 5 minutes)
 
@@ -115,10 +115,20 @@ const persistentCache = cacheManager.persistentCache; // null if disabled
 
 // Full async API
 await cacheManager.set('key', data, ttl);
+await cacheManager.setMany([
+  { key: 'k1', data: d1 },
+  { key: 'k2', data: d2 },
+]);
 const data = await cacheManager.get('key');
+const batch = await cacheManager.getMany(['k1', 'k2']);
 const exists = await cacheManager.has('key');
 await cacheManager.delete('key');
 await cacheManager.clear();
+
+// Run-scoped persistent cache (does not mutate the default module singleton)
+const { createRunCacheManager } = require('./src/cache');
+const runCache = createRunCacheManager('/path/to/run-cache');
+// Pass via requestOptions: { cacheManager: runCache } or { cacheDir: '/path/to/run-cache' }
 
 // Statistics
 const stats = await cacheManager.getStats();
@@ -291,9 +301,13 @@ const data = await getCacheAsync('key');
 
 ## Examples
 
-### Persistent cache layout and migration
+### Persistent cache layout, per-variant POST hydration, and PHI awareness
 
-Current persistent entries live in `<configured location>/entries-v1/` and have names `vl-<sha256>.json`, an ownership marker, and a key whose hash matches the filename. The byte budget, expiration cleanup, and `clearCacheAsync()` apply only to verified entries in this namespace. Unrelated files and malformed JSON are preserved.
+Current persistent entries live in `<configured location>/entries-v1/` (created with `0700` permissions) and are written atomically as `vl-<sha256>.json` files with `0600` permissions, an ownership marker, and a key whose hash matches the filename. Batch writes via `setMany()` acquire `.lock` once and bump `.generation` once for the entire batch. The byte budget, expiration cleanup, and `clearCacheAsync()` apply only to verified entries in this namespace. Unrelated files and malformed JSON are preserved.
+
+When caching is enabled for VEP regions or Variant Recoder POST batches, Variant-Linker partitions inputs by wire format, looks up per-variant cache keys before chunking, POSTs only cache misses, writes uniquely echoed non-error responses via `setMany()`, and reassembles results in original input order.
+
+> **PHI & Privacy Notice:** Disk cache entries store **plaintext variant identifiers, genomic coordinates, and annotations** inside each `vl-<sha256>.json` file (in both the `key` and `data` JSON fields). When processing clinical or patient-level cohorts (PHI), store the persistent cache on appropriately restricted or encrypted storage (never a shared world-readable directory) and purge it when required by your data governance policy. The default persistent TTL remains **24 hours (`86400000` ms)** to keep cross-release Ensembl annotation drift bounded.
 
 Older releases wrote unprefixed `<sha256>.json` files directly into the configured location. These legacy files are not migrated, included in current statistics or the byte budget, or removed by current cleanup. They can continue to occupy disk space after an upgrade. A matching filename or JSON shape alone does not establish that the application owns a file, so there is no automatic legacy deletion.
 

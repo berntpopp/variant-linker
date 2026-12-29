@@ -1,5 +1,4 @@
 'use strict';
-const axios = require('axios').default;
 const debug = require('debug')('variant-linker:detailed');
 const { getCacheAsync, setCache } = require('./cache');
 const apiConfig = require('../config/apiConfig.json');
@@ -108,9 +107,17 @@ async function fetchApi(
         })
       : '';
     if (cacheEnabled) {
-      const cached = await abortable(getCacheAsync(key), signal);
+      const cached = await abortable(
+        context.cacheManager ? context.cacheManager.get(key) : getCacheAsync(key),
+        signal
+      );
       if (cached !== null && cached !== undefined) return /** @type {T} */ (cached);
     }
+    const axiosModule = require('axios');
+    const axios = /** @type {import('axios').AxiosStatic} */ (
+      /** @type {{default?: import('axios').AxiosStatic}} */ (/** @type {unknown} */ (axiosModule))
+        .default || axiosModule
+    );
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       try {
@@ -136,8 +143,19 @@ async function fetchApi(
         );
         scheduler.observe(url.href, response.headers || {});
         // A string is unparsed text, such as an HTML maintenance page served with status 200.
-        if (cacheEnabled && response.data && typeof response.data === 'object')
-          await abortable(Promise.resolve(setCache(key, response.data)), signal);
+        if (cacheEnabled && response.data && typeof response.data === 'object') {
+          try {
+            const writePromise = context.cacheManager
+              ? context.cacheManager.set(key, response.data)
+              : Promise.resolve(setCache(key, response.data));
+            await abortable(writePromise, signal);
+          } catch (cacheError) {
+            debug(
+              'Cache write failed or timed out (response preserved): %s',
+              cacheError instanceof Error ? cacheError.message : String(cacheError)
+            );
+          }
+        }
         return /** @type {T} */ (response.data);
       } catch (error) {
         signal.throwIfAborted();

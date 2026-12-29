@@ -149,4 +149,71 @@ describe('Persistent cache disk contracts', function () {
     assert.notEqual(afterGen, beforeGen);
     assert.equal(cache.writeErrors, 1);
   });
+
+  it('coordinates concurrent two-process setMany() batches with a single lock and byte budget', async () => {
+    const worker = `const Cache = require(process.argv[1]);
+      const cache = new Cache({location:process.argv[2], maxSize:'4KB'});
+      const prefix = process.argv[3];
+      (async () => {
+        const entries = Array.from({length: 12}, (_, i) => ({
+          key: prefix + '-batch-' + i,
+          data: { worker: prefix, idx: i, pad: 'x'.repeat(120) },
+        }));
+        await cache.setMany(entries);
+        const stats = await cache.getStats();
+        if (stats.writeErrors) process.exitCode = 1;
+      })().catch(error => { console.error(error); process.exitCode = 1; });`;
+    await Promise.all(
+      ['alpha', 'beta'].map((name) =>
+        promisify(execFile)(process.execPath, [
+          '-e',
+          worker,
+          require.resolve('../src/cache/PersistentCache'),
+          directory,
+          name,
+        ])
+      )
+    );
+    const cache = new PersistentCache({ location: directory, maxSize: '4KB' });
+    const files = await fs.readdir(cache.cacheDir);
+    assert(!files.some((name) => name.endsWith('.tmp')));
+    const sizes = await Promise.all(
+      files.map(async (name) => (await fs.stat(path.join(cache.cacheDir, name))).size)
+    );
+    assert(sizes.reduce((sum, size) => sum + size, 0) <= 4096);
+    const keys = [
+      ...Array.from({ length: 12 }, (_, i) => `alpha-batch-${i}`),
+      ...Array.from({ length: 12 }, (_, i) => `beta-batch-${i}`),
+    ];
+    const loaded = await cache.getMany(keys);
+    assert(loaded.size > 0);
+    for (const [key, value] of loaded) {
+      assert.equal(value.pad, 'x'.repeat(120));
+      assert(key.startsWith(`${value.worker}-batch-`));
+    }
+  });
+
+  it('writes a setMany() batch with a single .lock acquisition and single .generation bump', async () => {
+    const cache = new PersistentCache({ location: directory, maxSize: '1MB' });
+    const genPath = path.join(cache.cacheDir, '.generation');
+    await cache.set('seed', { ok: true });
+    const beforeGen = await fs.readFile(genPath, 'utf8');
+    let lockAcquisitions = 0;
+    const origExclusive = cache._exclusive.bind(cache);
+    cache._exclusive = (op) => {
+      lockAcquisitions++;
+      return origExclusive(op);
+    };
+    await cache.setMany([
+      { key: 'm1', data: { v: 1 } },
+      { key: 'm2', data: { v: 2 } },
+      { key: 'm3', data: { v: 3 } },
+    ]);
+    const afterGen = await fs.readFile(genPath, 'utf8');
+    assert.equal(lockAcquisitions, 1);
+    assert.notEqual(afterGen, beforeGen);
+    const found = await cache.getMany(['m1', 'm2', 'm3', 'missing']);
+    assert.equal(found.size, 3);
+    assert.deepEqual(found.get('m2'), { v: 2 });
+  });
 });

@@ -106,6 +106,56 @@ class CacheManager {
     this.memoryCache.set(key, entry.data, { ttl });
     return entry.data;
   }
+  /** @param {Array<{key: string, data: unknown, ttl?: number}>} entries @param {number} [ttl] */
+  async setMany(entries, ttl) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    /** @type {Array<{key: string, data: unknown, ttl?: number}>} */
+    const persistentEntries = [];
+    const defaultDiskTtl = this.config.persistent?.ttl ?? 86400000;
+    for (const item of entries) {
+      if (item.data === null || item.data === undefined) continue;
+      const effectiveTtl = item.ttl ?? ttl;
+      if (effectiveTtl !== undefined && effectiveTtl <= 0) {
+        await this.delete(item.key);
+        continue;
+      }
+      this.memoryCache.set(item.key, item.data, { ttl: effectiveTtl ?? this.memoryCache.ttl });
+      if (this.persistentCache) {
+        persistentEntries.push({
+          key: item.key,
+          data: item.data,
+          ttl: effectiveTtl ?? defaultDiskTtl,
+        });
+      }
+    }
+    if (this.persistentCache && persistentEntries.length > 0) {
+      await this.persistentCache.setMany(persistentEntries);
+    }
+  }
+  /** @param {string[]} keys @returns {Promise<Map<string, unknown>>} */
+  async getMany(keys) {
+    /** @type {Map<string, unknown>} */
+    const found = new Map();
+    if (!Array.isArray(keys) || keys.length === 0) return found;
+    /** @type {string[]} */
+    const missed = [];
+    for (const key of new Set(keys)) {
+      const memory = this.memoryCache.get(key);
+      if (memory !== undefined) found.set(key, memory);
+      else missed.push(key);
+    }
+    if (missed.length === 0 || !this.persistentCache) return found;
+    const diskEntries = await this.persistentCache.getEntries(missed);
+    const now = Date.now();
+    for (const [key, entry] of diskEntries) {
+      if (entry.data === null || entry.data === undefined) continue;
+      const ttl = Math.min(this.memoryCache.ttl || Infinity, entry.expiresAt - now);
+      if (ttl <= 0) continue;
+      this.memoryCache.set(key, entry.data, { ttl });
+      found.set(key, entry.data);
+    }
+    return found;
+  }
   /** @param {string} key */
   async has(key) {
     return (

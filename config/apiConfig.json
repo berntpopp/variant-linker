@@ -38,7 +38,7 @@
   },
   "cache": {
     "memory": {
-      "maxSize": 100,
+      "maxSize": 10000,
       "maxBytes": 67108864,
       "ttl": 300000
     },

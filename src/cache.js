@@ -129,6 +129,27 @@ function getCacheManager() {
   return cacheManager;
 }
 
+/**
+ * Create a run-scoped CacheManager with persistent caching enabled at cacheDir,
+ * without mutating the default module singleton.
+ * @param {string} cacheDir - Directory path for persistent cache storage.
+ * @returns {CacheManager} A fresh CacheManager instance.
+ */
+function createRunCacheManager(cacheDir) {
+  if (typeof cacheDir !== 'string' || !cacheDir.trim()) {
+    throw new Error('cacheDir must be a non-empty string');
+  }
+  return new CacheManager({
+    ...cacheConfig,
+    memory: { ...(cacheConfig.memory || {}) },
+    persistent: {
+      ...(cacheConfig.persistent || {}),
+      enabled: true,
+      location: cacheDir.trim(),
+    },
+  });
+}
+
 // Backward compatible exports
 module.exports = {
   setCache,
@@ -142,4 +163,5 @@ module.exports = {
   getComprehensiveCacheStats,
   hasCacheAsync,
   getCacheManager,
+  createRunCacheManager,
 };

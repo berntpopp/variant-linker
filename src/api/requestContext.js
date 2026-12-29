@@ -1,6 +1,11 @@
 'use strict';
 const { getBaseUrl } = require('../configHelper');
+const { createRunCacheManager } = require('../cache');
 const apiConfig = require('../../config/apiConfig.json');
+
+/** @typedef {{get: (key: string) => Promise<unknown>, set: (key: string, data: unknown, ttl?: number) => Promise<void>,
+ * getMany?: (keys: string[]) => Promise<Map<string, unknown>>,
+ * setMany?: (entries: Array<{key: string, data: unknown, ttl?: number}>, ttl?: number) => Promise<void>}} CacheManagerLike */
 
 /** Transport budgets are durations in milliseconds: timeoutMs bounds each attempt and
  * deadlineMs bounds the entire fetch, including cache access, retries and backoff.
@@ -8,7 +13,8 @@ const apiConfig = require('../../config/apiConfig.json');
  * @typedef {{baseUrl?: string, assembly?: string, timeout?: number, timeoutMs?: number,
  * deadlineMs?: number, signal?: AbortSignal, maxRetries?: number, maxTimeoutRetries?: number,
  * maxResponseBytes?: number, maxRetryDelayMs?: number, postConcurrency?: number,
- * liftoverMapConcurrency?: number, paced?: boolean}} RequestOptions */
+ * liftoverMapConcurrency?: number, paced?: boolean, cacheDir?: string,
+ * cacheManager?: CacheManagerLike}} RequestOptions */
 
 /** Snapshot environment fallbacks once; explicit assembly wins over global defaults.
  * @param {RequestOptions} [options]
@@ -21,6 +27,21 @@ function resolveRequestOptions(options = {}) {
     );
   const assembly = ['hg19', 'grch37'].includes(requested) ? 'GRCh37' : 'GRCh38';
   const environmentUrl = typeof process !== 'undefined' ? process.env.ENSEMBL_BASE_URL : undefined;
+  let cacheManager = options.cacheManager;
+  if (cacheManager !== undefined && cacheManager !== null) {
+    if (
+      typeof cacheManager !== 'object' ||
+      typeof cacheManager.get !== 'function' ||
+      typeof cacheManager.set !== 'function'
+    ) {
+      throw new Error('cacheManager must implement get and set methods');
+    }
+  } else if (options.cacheDir !== undefined && options.cacheDir !== null) {
+    if (typeof options.cacheDir !== 'string' || !options.cacheDir.trim()) {
+      throw new Error('cacheDir must be a non-empty string');
+    }
+    cacheManager = createRunCacheManager(options.cacheDir);
+  }
   const resolved = {
     ...options,
     assembly,
@@ -36,6 +57,7 @@ function resolveRequestOptions(options = {}) {
     liftoverMapConcurrency:
       options.liftoverMapConcurrency ?? apiConfig.requests.liftoverMapConcurrency,
     paced: Boolean(options.paced),
+    ...(cacheManager ? { cacheManager } : {}),
   };
   let parsedBaseUrl;
   try {

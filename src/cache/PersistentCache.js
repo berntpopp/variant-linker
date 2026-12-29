@@ -5,18 +5,30 @@ const crypto = require('crypto');
 const os = require('os');
 const debug = require('debug')('variant-linker:persistent-cache');
 const apiConfig = require('../../config/apiConfig.json');
+const {
+  OWNER,
+  GENERATION_BYTES,
+  getFilename,
+  readCacheFile,
+  isOwnedFile,
+  collectIndex,
+  readGeneration,
+  assertNoMutation,
+  writeCacheFileAtomic,
+  removeOwnedEntry,
+  sweepExpiredEntries,
+  readEntriesBatch,
+} = require('./persistentIndex');
+
 /** @typedef {{location?: string, ttl?: number, maxSize?: string, enabled?: boolean,
  * lockTimeoutMs?: number, lockPollMs?: number, cleanupIntervalMs?: number}} PersistentConfig */
-/** @typedef {{owner: string, key: string, data: unknown, expiresAt: number, createdAt: number}} Entry */
-/** @typedef {{bytes: number, expiresAt: number, createdAt: number}} IndexEntry */
-/** @typedef {{queue: Promise<unknown>, index: Map<string, IndexEntry>, generation: string,
- * scans: number, totalBytes: number, nextCleanup: number}} DirectoryState */
+/** @typedef {import('./persistentIndex').Entry} Entry */
+/** @typedef {import('./persistentIndex').IndexEntry} IndexEntry */
+/** @typedef {import('./persistentIndex').DirectoryState} DirectoryState */
+/** @typedef {{key: string, data: unknown, ttl?: number}} BatchEntry */
 /** @type {Map<string, DirectoryState>} */
 const directories = new Map();
 const MAX_TRACKED_DIRECTORIES = 64;
-const OWNED = /^vl-[a-f0-9]{64}\.json$/;
-const OWNER = 'variant-linker-cache-v1';
-const OWNER_PREFIX = `{"owner":"${OWNER}",`;
 
 /** Persistent JSON cache. Only verified owned entries are eligible for deletion. */
 class PersistentCache {
@@ -79,98 +91,11 @@ class PersistentCache {
   }
   /** @param {string} key */
   _getFilename(key) {
-    return `vl-${crypto.createHash('sha256').update(key).digest('hex')}.json`;
+    return getFilename(key);
   }
   /** @param {string} key */
   _getFilePath(key) {
-    return path.join(this.cacheDir, this._getFilename(key));
-  }
-
-  /** Open an owned cache file safely without following symlinks and verify descriptor identity.
-   * @param {string} filePath
-   * @returns {Promise<{handle: import('fs/promises').FileHandle, bytes: number} | null>}
-   */
-  async _openVerifiedHandle(filePath) {
-    if (!OWNED.test(path.basename(filePath))) return null;
-    /** @type {import('fs/promises').FileHandle | undefined} */
-    let handle;
-    try {
-      const flags =
-        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-      handle = await fs.promises.open(filePath, flags);
-      const info = await handle.stat({ bigint: true });
-      if (!info.isFile()) {
-        await handle.close().catch(() => {});
-        return null;
-      }
-      // Windows lacks O_NOFOLLOW: reject symlinks and verify the pathname still names
-      // the opened descriptor. Subsequent reads use only that descriptor, never the path.
-      const pathname = await fs.promises.lstat(filePath, { bigint: true });
-      // Windows lstat reports device zero even when descriptor stat reports the volume ID.
-      if (
-        pathname.isSymbolicLink() ||
-        !pathname.isFile() ||
-        (pathname.dev !== 0n && info.dev !== pathname.dev) ||
-        info.ino !== pathname.ino ||
-        (!fs.constants.O_NOFOLLOW && info.ino === 0n)
-      ) {
-        await handle.close().catch(() => {});
-        return null;
-      }
-      return { handle, bytes: Number(info.size) };
-    } catch {
-      await handle?.close().catch(() => {});
-      return null;
-    }
-  }
-
-  /** @param {string} filePath @returns {Promise<{entry: Entry, bytes: number} | null>} */
-  async _readCacheFileWithSize(filePath) {
-    const opened = await this._openVerifiedHandle(filePath);
-    if (!opened) return null;
-    const { handle, bytes } = opened;
-    try {
-      const entry = JSON.parse(await handle.readFile('utf8'));
-      if (
-        entry?.owner !== OWNER ||
-        typeof entry.key !== 'string' ||
-        !Number.isFinite(entry.expiresAt) ||
-        !Number.isFinite(entry.createdAt) ||
-        !Object.hasOwn(entry, 'data') ||
-        path.basename(filePath) !== this._getFilename(entry.key)
-      )
-        return null;
-      return { entry, bytes };
-    } catch {
-      return null;
-    } finally {
-      await handle.close().catch(() => {});
-    }
-  }
-
-  /** @param {string} filePath @returns {Promise<Entry | null>} */
-  async _readCacheFile(filePath) {
-    return (await this._readCacheFileWithSize(filePath))?.entry ?? null;
-  }
-
-  /** Fast ownership verification reading only the leading header bytes before unlinking.
-   * Falls back to full validation if the JSON key order differs.
-   * @param {string} filePath @returns {Promise<boolean>}
-   */
-  async _isOwnedFile(filePath) {
-    const opened = await this._openVerifiedHandle(filePath);
-    if (!opened) return false;
-    const { handle } = opened;
-    try {
-      const probe = Buffer.alloc(OWNER_PREFIX.length);
-      const { bytesRead } = await handle.read(probe, 0, probe.length, 0);
-      if (bytesRead === OWNER_PREFIX.length && probe.toString('utf8') === OWNER_PREFIX) return true;
-    } catch {
-      return false;
-    } finally {
-      await handle.close().catch(() => {});
-    }
-    return (await this._readCacheFile(filePath)) !== null;
+    return path.join(this.cacheDir, getFilename(key));
   }
 
   /** @param {number} pid @returns {boolean} */
@@ -240,7 +165,7 @@ class PersistentCache {
         .catch(() => {});
       this._mutatedInLock = false;
       try {
-        const generation = await this._readGeneration();
+        const generation = await readGeneration(this.cacheDir);
         if (!generation || generation !== this.state.generation) await this._scan();
         const result = await operation();
         const nextGeneration = crypto.randomUUID();
@@ -269,54 +194,10 @@ class PersistentCache {
     return run;
   }
 
-  /** Collect a complete candidate before changing shared index state. */
-  async _collectIndex() {
-    this.state.scans++;
-    /** @type {Map<string, IndexEntry>} */
-    const index = new Map();
-    let totalBytes = 0;
-    for (const name of await fs.promises.readdir(this.cacheDir)) {
-      if (!OWNED.test(name)) continue;
-      const filePath = path.join(this.cacheDir, name);
-      const read = await this._readCacheFileWithSize(filePath);
-      if (!read) continue;
-      index.set(name, {
-        bytes: read.bytes,
-        expiresAt: read.entry.expiresAt,
-        createdAt: read.entry.createdAt,
-      });
-      totalBytes += read.bytes;
-    }
-    // Rebuild creation order once when another process changed the directory.
-    return {
-      index: new Map([...index].sort((a, b) => a[1].createdAt - b[1].createdAt)),
-      totalBytes,
-    };
-  }
-
   async _scan() {
-    const snapshot = await this._collectIndex();
+    const snapshot = await collectIndex(this.cacheDir, this.state);
     this.state.index = snapshot.index;
     this.state.totalBytes = snapshot.totalBytes;
-  }
-
-  async _readGeneration() {
-    try {
-      return await fs.promises.readFile(path.join(this.cacheDir, '.generation'), 'utf8');
-    } catch (error) {
-      if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return '';
-      throw error;
-    }
-  }
-
-  async _assertNoMutation() {
-    try {
-      await fs.promises.lstat(path.join(this.cacheDir, '.lock'));
-    } catch (error) {
-      if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return;
-      throw error;
-    }
-    throw new Error('Cache mutation in progress; statistics snapshot was not refreshed');
   }
 
   /** Read-only refresh: never create a lock or publish a mutation generation.
@@ -325,12 +206,12 @@ class PersistentCache {
    */
   _refreshStatistics() {
     const run = this.state.queue.then(async () => {
-      await this._assertNoMutation();
-      const generation = await this._readGeneration();
+      await assertNoMutation(this.cacheDir);
+      const generation = await readGeneration(this.cacheDir);
       if (generation && generation === this.state.generation) return;
-      const snapshot = await this._collectIndex();
-      await this._assertNoMutation();
-      if (generation !== (await this._readGeneration()))
+      const snapshot = await collectIndex(this.cacheDir, this.state);
+      await assertNoMutation(this.cacheDir);
+      if (generation !== (await readGeneration(this.cacheDir)))
         throw new Error('Cache changed during statistics refresh; retaining the last snapshot');
       this.state.index = snapshot.index;
       this.state.totalBytes = snapshot.totalBytes;
@@ -342,53 +223,63 @@ class PersistentCache {
 
   /** @param {string} filePath @param {string} serialized */
   async _writeCacheFile(filePath, serialized) {
-    const temporary = `${filePath}.${crypto.randomUUID()}.tmp`;
-    try {
-      await fs.promises.writeFile(temporary, serialized, {
-        encoding: 'utf8',
-        flag: 'wx',
-        mode: 0o600,
-      });
-      await fs.promises.rename(temporary, filePath);
-      this._mutatedInLock = true;
-    } finally {
-      await fs.promises.unlink(temporary).catch(() => {});
-    }
+    await writeCacheFileAtomic(filePath, serialized);
+    this._mutatedInLock = true;
   }
 
   /** @param {string} name */
   async _removeOwned(name) {
-    const filePath = path.join(this.cacheDir, name);
-    if (await this._isOwnedFile(filePath)) {
-      await fs.promises.unlink(filePath);
-      this._mutatedInLock = true;
-    }
-    this.state.totalBytes -= this.state.index.get(name)?.bytes || 0;
-    this.state.index.delete(name);
+    if (await removeOwnedEntry(this.cacheDir, this.state, name)) this._mutatedInLock = true;
   }
 
   /** @param {number} now */
   async _sweepExpired(now) {
-    for (const [existing, metadata] of [...this.state.index]) {
-      if (metadata.expiresAt <= now) await this._removeOwned(existing);
-    }
+    if (await sweepExpiredEntries(this.cacheDir, this.state, now)) this._mutatedInLock = true;
   }
 
-  /** @param {string} key @param {unknown} data @param {number} [ttl] */
-  async set(key, data, ttl = this.defaultTTL) {
-    if (this.disabled) return;
+  /** Write a batch of entries under a single .lock acquisition and single .generation bump.
+   * @param {BatchEntry[]} entries
+   * @param {number} [defaultTtl]
+   */
+  async setMany(entries, defaultTtl = this.defaultTTL) {
+    if (this.disabled || !Array.isArray(entries) || entries.length === 0) return;
     const now = Date.now();
-    const entry = { owner: OWNER, key, data, expiresAt: now + ttl, createdAt: now };
+    /** @type {Map<string, {key: string, name: string, serialized: string, bytes: number, expiresAt: number, createdAt: number}>} */
+    const prepared = new Map();
     try {
-      const serialized = JSON.stringify(entry);
-      const bytes = Buffer.byteLength(serialized);
-      // Reserve the generation marker, which is also physically present on disk.
-      if (bytes + 36 > this.maxSize || !Number.isFinite(ttl) || ttl <= 0 || data === undefined) {
-        this.rejectedEntries++;
-        return;
+      for (const item of entries) {
+        const ttl = item.ttl ?? defaultTtl;
+        if (!Number.isFinite(ttl) || ttl <= 0 || item.data === undefined) {
+          this.rejectedEntries++;
+          continue;
+        }
+        const entry = {
+          owner: OWNER,
+          key: item.key,
+          data: item.data,
+          expiresAt: now + ttl,
+          createdAt: now,
+        };
+        const serialized = JSON.stringify(entry);
+        const bytes = Buffer.byteLength(serialized);
+        // Reserve the generation marker, which is also physically present on disk.
+        if (bytes + GENERATION_BYTES > this.maxSize) {
+          this.rejectedEntries++;
+          continue;
+        }
+        const name = getFilename(item.key);
+        prepared.delete(name);
+        prepared.set(name, {
+          key: item.key,
+          name,
+          serialized,
+          bytes,
+          expiresAt: entry.expiresAt,
+          createdAt: entry.createdAt,
+        });
       }
+      if (prepared.size === 0) return;
       await this._exclusive(async () => {
-        const name = this._getFilename(key);
         const lockNow = Date.now();
         let swept = false;
         if (lockNow >= this.state.nextCleanup) {
@@ -396,23 +287,33 @@ class PersistentCache {
           this.state.nextCleanup = lockNow + this.cleanupIntervalMs;
           swept = true;
         }
-        let replacedBytes = this.state.index.get(name)?.bytes || 0;
-        if (!swept && 36 + this.state.totalBytes - replacedBytes + bytes > this.maxSize) {
-          await this._sweepExpired(lockNow);
-          replacedBytes = this.state.index.get(name)?.bytes || 0;
+        for (const item of prepared.values()) {
+          let replacedBytes = this.state.index.get(item.name)?.bytes || 0;
+          if (
+            !swept &&
+            GENERATION_BYTES + this.state.totalBytes - replacedBytes + item.bytes > this.maxSize
+          ) {
+            await this._sweepExpired(lockNow);
+            swept = true;
+            replacedBytes = this.state.index.get(item.name)?.bytes || 0;
+          }
+          for (const existing of [...this.state.index.keys()]) {
+            if (
+              GENERATION_BYTES + this.state.totalBytes - replacedBytes + item.bytes <=
+              this.maxSize
+            )
+              break;
+            if (existing !== item.name) await this._removeOwned(existing);
+          }
+          await this._writeCacheFile(this._getFilePath(item.key), item.serialized);
+          this.state.totalBytes += item.bytes - replacedBytes;
+          this.state.index.delete(item.name);
+          this.state.index.set(item.name, {
+            bytes: item.bytes,
+            expiresAt: item.expiresAt,
+            createdAt: item.createdAt,
+          });
         }
-        for (const existing of [...this.state.index.keys()]) {
-          if (36 + this.state.totalBytes - replacedBytes + bytes <= this.maxSize) break;
-          if (existing !== name) await this._removeOwned(existing);
-        }
-        await this._writeCacheFile(this._getFilePath(key), serialized);
-        this.state.totalBytes += bytes - replacedBytes;
-        this.state.index.delete(name);
-        this.state.index.set(name, {
-          bytes,
-          expiresAt: entry.expiresAt,
-          createdAt: entry.createdAt,
-        });
       });
     } catch (error) {
       this.writeErrors++;
@@ -420,13 +321,34 @@ class PersistentCache {
     }
   }
 
+  /** @param {string} key @param {unknown} data @param {number} [ttl] */
+  async set(key, data, ttl = this.defaultTTL) {
+    await this.setMany([{ key, data, ttl }], ttl);
+  }
+
   /** @param {string} key @returns {Promise<Entry | null>} */
   async getEntry(key) {
     if (this.disabled) return null;
-    const entry = await this._readCacheFile(this._getFilePath(key));
+    const entry = await readCacheFile(this._getFilePath(key));
     if (!entry || entry.expiresAt <= Date.now()) return null;
     return entry;
   }
+
+  /** @param {string[]} keys @returns {Promise<Map<string, Entry>>} */
+  async getEntries(keys) {
+    if (this.disabled || !Array.isArray(keys) || keys.length === 0) return new Map();
+    return readEntriesBatch(this.cacheDir, keys);
+  }
+
+  /** @param {string[]} keys @returns {Promise<Map<string, unknown>>} */
+  async getMany(keys) {
+    const entries = await this.getEntries(keys);
+    /** @type {Map<string, unknown>} */
+    const result = new Map();
+    for (const [key, entry] of entries) result.set(key, entry.data);
+    return result;
+  }
+
   /** @param {string} key @returns {Promise<unknown>} */
   async get(key) {
     return (await this.getEntry(key))?.data ?? null;
@@ -448,8 +370,8 @@ class PersistentCache {
   async delete(key) {
     if (this.disabled) return false;
     return this._exclusive(async () => {
-      if (!(await this._isOwnedFile(this._getFilePath(key)))) return false;
-      await this._removeOwned(this._getFilename(key));
+      if (!(await isOwnedFile(this._getFilePath(key)))) return false;
+      await this._removeOwned(getFilename(key));
       return true;
     }).catch((error) => {
       this._recordMaintenanceError('delete', error);

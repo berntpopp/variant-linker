@@ -216,7 +216,7 @@ describe('cache.js', () => {
     it('should handle missing configuration gracefully', () => {
       // Test with empty config
       const cacheWithEmptyConfig = proxyquire('../src/cache', {
-        '../config/apiConfig.json': {},
+        '../config/apiConfig.json': { '@noCallThru': true },
       });
 
       // Should use defaults

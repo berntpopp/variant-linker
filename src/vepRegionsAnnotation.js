@@ -1,7 +1,9 @@
 'use strict';
 const { fetchApi } = require('./apiHelper');
 const apiConfig = require('../config/apiConfig.json');
-const { orderedChunks, upstreamErrorMessage, chunkRequestOptions } = require('./api/orderedChunks');
+const { upstreamErrorMessage } = require('./api/orderedChunks');
+const { cachedPostBatch, classifyVepWireFormat } = require('./api/cachedPostBatch');
+
 /** Request region annotations in bounded chunks, optionally using two workers.
  * Bisects HTTP 400 and ECONNABORTED chunk failures to isolate invalid inputs without losing valid ones.
  * @param {string[]} variants
@@ -18,19 +20,20 @@ async function vepRegionsAnnotation(
   proxyConfig = null,
   requestOptions = {}
 ) {
-  const chunkSize = apiConfig.ensembl.vepPostChunkSize;
-  return orderedChunks(
-    variants,
-    async (chunk, _index, signal) => {
-      const response = await fetchApi(
-        apiConfig.ensembl.endpoints.vepRegions,
-        options,
-        cacheEnabled,
-        'POST',
-        { variants: chunk },
-        proxyConfig,
-        chunkRequestOptions(requestOptions, chunk.length, signal)
-      );
+  return cachedPostBatch({
+    items: variants,
+    endpoint: apiConfig.ensembl.endpoints.vepRegions,
+    species: 'homo_sapiens',
+    queryOptions: options,
+    bodyKey: 'variants',
+    chunkSize: apiConfig.ensembl.vepPostChunkSize,
+    cacheEnabled,
+    proxyConfig,
+    requestOptions,
+    isRecoder: false,
+    classifyWireFormat: classifyVepWireFormat,
+    fetchApi,
+    validateResponse: (response) => {
       if (
         !Array.isArray(response) ||
         response.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))
@@ -38,17 +41,11 @@ async function vepRegionsAnnotation(
         throw new Error('VEP response must be an array of annotation objects');
       return /** @type {import('./dataTypes').Annotation[]} */ (response);
     },
-    {
-      chunkSize,
-      concurrency: requestOptions.postConcurrency,
-      signal: requestOptions.signal,
-      bisect: true,
-      onItemError: (input, error) => ({
-        input,
-        error: upstreamErrorMessage(error),
-        transcript_consequences: [],
-      }),
-    }
-  );
+    onItemError: (input, error) => ({
+      input,
+      error: upstreamErrorMessage(error),
+      transcript_consequences: [],
+    }),
+  });
 }
 module.exports = vepRegionsAnnotation;
