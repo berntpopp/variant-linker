@@ -188,4 +188,74 @@ describe('CLI stream contracts', function () {
     expect(result.status, result.stderr).to.equal(0);
     expect(result.stdout).to.match(/^OriginalInput\t/);
   });
+
+  it('writes compact single-line JSON and SCHEMA to stdout and --save when --compact-json is set', () => {
+    const output = path.join(directory, 'compact.json');
+    for (const format of ['JSON', 'SCHEMA']) {
+      const baseArgs = ['--variants', '1-100-A-C,1-200-A-C', '--output', format];
+      const pretty = runCli(baseArgs, '');
+      expect(pretty.status, pretty.stderr).to.equal(0);
+
+      const saved = runCli([...baseArgs, '--compact-json', '--save', output], '');
+      expect(saved.status, saved.stderr).to.equal(0);
+      const file = fs.readFileSync(output, 'utf8');
+      expect(file).to.not.include('\n');
+      expect(file).to.equal(JSON.stringify(JSON.parse(file)));
+
+      const printed = runCli([...baseArgs, '--compact-json'], '');
+      expect(printed.status, printed.stderr).to.equal(0);
+      expect(printed.stdout.trimEnd()).to.not.include('\n');
+      expect(printed.stdout).to.equal(JSON.stringify(JSON.parse(printed.stdout)) + '\n');
+      expect(JSON.parse(printed.stdout).annotationData).to.deep.equal(
+        JSON.parse(pretty.stdout).annotationData
+      );
+      expect(JSON.parse(file).annotationData).to.deep.equal(
+        JSON.parse(pretty.stdout).annotationData
+      );
+    }
+  });
+
+  it('combines --compact-json with --filter, --pick-output, config files, and --stream', () => {
+    const config = path.join(directory, 'compact-config.json');
+    fs.writeFileSync(
+      config,
+      JSON.stringify({ output: 'JSON', variants: '1-100-A-C,1-200-A-C', compactJson: true })
+    );
+    const fromConfig = runCli(
+      [
+        '--config',
+        config,
+        '--pick-output',
+        '--filter',
+        JSON.stringify({ variantKey: { eq: '1-100-A-C' } }),
+      ],
+      ''
+    );
+    expect(fromConfig.status, fromConfig.stderr).to.equal(0);
+    expect(fromConfig.stdout.trimEnd()).to.not.include('\n');
+    const parsed = JSON.parse(fromConfig.stdout);
+    expect(parsed.annotationData).to.have.length(1);
+    expect(parsed.annotationData[0].variantKey).to.equal('1-100-A-C');
+    expect(parsed.annotationData[0].transcript_consequences).to.deep.equal([]);
+
+    const overridden = runCli(['--config', config, '--no-compact-json'], '');
+    expect(overridden.status, overridden.stderr).to.equal(0);
+    expect(overridden.stdout).to.equal(
+      JSON.stringify(JSON.parse(overridden.stdout), null, 2) + '\n'
+    );
+
+    const vcf = path.join(directory, 'stream.vcf');
+    fs.writeFileSync(
+      vcf,
+      '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tC\t.\t.\t.\n'
+    );
+    const streamed = runCli(
+      ['--stream', '--vcf-input', vcf, '--output', 'JSON', '--compact-json'],
+      ''
+    );
+    expect(streamed.status, streamed.stderr).to.equal(0);
+    const lines = streamed.stdout.trim().split('\n');
+    expect(lines).to.have.length(1);
+    expect(JSON.parse(lines[0]).annotationData[0].variantKey).to.equal('1-100-A-C');
+  });
 });

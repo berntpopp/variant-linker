@@ -17,6 +17,8 @@ export interface Transcript {
   hgvsp?: string;
   variant_allele?: string;
   strand?: number;
+  bp_overlap?: number;
+  percentage_overlap?: number;
 }
 
 export interface SampleMap {
@@ -85,6 +87,7 @@ export interface Annotation {
   variantKey?: string;
   originalVariantKey?: string;
   originalInput?: string;
+  inputFormat?: string;
   input?: string;
   vcfString?: string;
   seq_region_name?: string;
@@ -92,8 +95,12 @@ export interface Annotation {
   start?: number | string;
   end?: number | string;
   allele_string?: string;
+  variant_class?: string;
+  svtype?: string;
   most_severe_consequence?: string;
   transcript_consequences?: Transcript[];
+  phenotypes?: unknown;
+  dosage_sensitivity?: unknown;
   gene_symbol?: string;
   deducedInheritancePattern?: InheritanceResult | string;
   user_feature_overlap?: FeatureOverlap[];

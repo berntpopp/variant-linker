@@ -36,33 +36,70 @@ const { getValueByPath } = require('./utils/pathUtils');
 const { formatAnnotationsToVcf } = require('./vcfFormatter');
 const { mapOutputToSchemaOrg, validateSchemaOrgOutput } = require('./schemaMapper');
 
+const STRUCTURAL_CONSEQUENCES = new Set(
+  'feature_truncation feature_elongation transcript_ablation transcript_amplification regulatory_region_ablation regulatory_region_amplification TFBS_ablation TFBS_amplification'.split(
+    ' '
+  )
+);
+const STRUCTURAL_VARIANT_CLASSES = new Set(
+  'CNV copy_number_variation copy_number_gain copy_number_loss duplication tandem_duplication inversion translocation structural_variant complex_structural_alteration'.split(
+    ' '
+  )
+);
+const SHORT_NUCLEOTIDE_ALLELE_RE = /^[ACGTN-]+(?:\/[ACGTN-]+)+$/i;
+
+/** @param {Annotation} annotation @returns {boolean} */
+function isOrdinaryShortVariant(annotation) {
+  const allele = annotation.allele_string;
+  if (
+    typeof allele !== 'string' ||
+    allele.length > 50 ||
+    !SHORT_NUCLEOTIDE_ALLELE_RE.test(allele) ||
+    annotation.svtype !== undefined ||
+    (typeof annotation.most_severe_consequence === 'string' &&
+      STRUCTURAL_CONSEQUENCES.has(annotation.most_severe_consequence)) ||
+    (typeof annotation.variant_class === 'string' &&
+      STRUCTURAL_VARIANT_CLASSES.has(annotation.variant_class))
+  ) {
+    return false;
+  }
+  if (annotation.start !== undefined && annotation.end !== undefined) {
+    const span = Math.abs(Number(annotation.end) - Number(annotation.start));
+    if (!Number.isFinite(span) || span >= 50) return false;
+  }
+  return true;
+}
+
 /**
- * Helper function to check if annotations contain CNV data.
+ * Checks whether annotations contain CNV/SV data, fast-pathing ordinary short variants.
  * @param {Annotation[]} annotationData - Array of annotation objects
  * @returns {boolean} True if any annotation has CNV format or CNV-specific fields
  */
 function hasCnvAnnotations(annotationData) {
-  if (!Array.isArray(annotationData) || annotationData.length === 0) {
-    return false;
-  }
-
-  return annotationData.some((annotation) => {
-    // Check if annotation has CNV input format
-    if (annotation.inputFormat === 'CNV') {
+  if (!Array.isArray(annotationData) || annotationData.length === 0) return false;
+  for (let i = 0; i < annotationData.length; i++) {
+    const annotation = annotationData[i];
+    if (!annotation) continue;
+    if (
+      annotation.inputFormat === 'CNV' ||
+      annotation.phenotypes !== undefined ||
+      annotation.dosage_sensitivity !== undefined
+    ) {
       return true;
     }
-
-    // Check if annotation has CNV-specific fields (for edge cases)
-    if (annotation.transcript_consequences && Array.isArray(annotation.transcript_consequences)) {
-      return annotation.transcript_consequences.some(
-        (consequence) =>
-          consequence.bp_overlap !== undefined || consequence.percentage_overlap !== undefined
-      );
+    const consequences = annotation.transcript_consequences;
+    if (!Array.isArray(consequences) || consequences.length === 0) continue;
+    const first = consequences[0];
+    if (first && (first.bp_overlap !== undefined || first.percentage_overlap !== undefined)) {
+      return true;
     }
-
-    // Check for top-level CNV fields
-    return annotation.phenotypes !== undefined || annotation.dosage_sensitivity !== undefined;
-  });
+    if (consequences.length === 1 || isOrdinaryShortVariant(annotation)) continue;
+    for (let j = 1; j < consequences.length; j++) {
+      const tc = consequences[j];
+      if (tc && (tc.bp_overlap !== undefined || tc.percentage_overlap !== undefined)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -278,12 +315,36 @@ function _pickConsequences(annotationData) {
 }
 
 /**
- * Yield JSON.stringify(results, null, 2) one annotation at a time, because V8 limits
+ * Yield compact or pretty JSON one annotation at a time, because V8 limits
  * a single string to about 512 MB.
  * @param {AnalysisResult} results
+ * @param {boolean} [compact]
  * @returns {Generator<string>}
  */
-function* jsonPieces(results) {
+function* jsonPieces(results, compact = false) {
+  if (compact) {
+    const record = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (results));
+    let prefix = '{';
+    let hasProperty = false;
+    for (const key of Object.keys(record)) {
+      if (key === 'annotationData' && Array.isArray(results.annotationData)) {
+        yield `${prefix}${hasProperty ? ',' : ''}"annotationData":[`;
+        for (let i = 0; i < results.annotationData.length; i++) {
+          const serialized = JSON.stringify(results.annotationData[i]);
+          yield (i ? ',' : '') + (serialized === undefined ? 'null' : serialized);
+        }
+        prefix = ']';
+        hasProperty = true;
+        continue;
+      }
+      const serialized = JSON.stringify(record[key]);
+      if (serialized === undefined) continue;
+      prefix += `${hasProperty ? ',' : ''}${JSON.stringify(key)}:${serialized}`;
+      hasProperty = true;
+    }
+    yield prefix + '}';
+    return;
+  }
   // Strings escape newlines, so this text can only match the top-level key.
   const key = '\n  "annotationData": [';
   const [head, tail] = JSON.stringify({ ...results, annotationData: [] }, null, 2).split(key);
@@ -456,8 +517,8 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
   switch (format.toUpperCase()) {
     case 'JSON':
       formattedResults = params.jsonPieces
-        ? jsonPieces(filteredResults)
-        : params.isStreaming
+        ? jsonPieces(filteredResults, Boolean(params.compactJson))
+        : params.isStreaming || params.compactJson
           ? JSON.stringify(filteredResults)
           : JSON.stringify(filteredResults, null, 2);
       break;
@@ -537,8 +598,8 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
       filteredResults = mapOutputToSchemaOrg(filteredResults);
       validateSchemaOrgOutput(filteredResults);
       formattedResults = params.jsonPieces
-        ? jsonPieces(filteredResults)
-        : params.isStreaming
+        ? jsonPieces(filteredResults, Boolean(params.compactJson))
+        : params.isStreaming || params.compactJson
           ? JSON.stringify(filteredResults)
           : JSON.stringify(filteredResults, null, 2);
       break;
@@ -582,5 +643,5 @@ module.exports = {
   filterAndFormatResults,
   outputResults,
   jsonApiFilter, // Exported in case standalone use is desired.
-  // No more internal VCF formatting functions to export
+  hasCnvAnnotations,
 };

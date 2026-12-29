@@ -159,6 +159,11 @@ function parseArguments(rawArgs) {
         description: 'Escape spreadsheet formulas in CSV/TSV text cells',
         type: 'boolean',
       })
+      .option('compact-json', {
+        alias: 'cj',
+        description: 'Emit compact single-line JSON/SCHEMA output without indentation',
+        type: 'boolean',
+      })
       .parserConfiguration({
         'camel-case-expansion': true,
         'strip-aliased': true,

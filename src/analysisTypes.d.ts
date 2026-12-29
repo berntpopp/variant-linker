@@ -61,6 +61,7 @@ export interface AnalysisParams extends FeatureParams {
   originalToLiftedMap?: Record<string, string>;
   columnConfig?: Column[];
   spreadsheetSafe?: boolean;
+  compactJson?: boolean;
   jsonPieces?: boolean;
 }
 export interface TranscriptFallback {

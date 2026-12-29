@@ -49,5 +49,22 @@ describe('CLI argument parsing contract', () => {
     expect(argv.assembly).to.equal(undefined);
     expect(argv.output).to.equal(undefined);
     expect(argv.bedFile).to.equal(undefined);
+    expect(argv.compactJson).to.equal(undefined);
+  });
+
+  it('parses --compact-json, its alias, camelCase form, and negation', () => {
+    const dashed = parseArguments(['--variant', 'rs6025', '--compact-json']);
+    expect(dashed.compactJson).to.equal(true);
+    expect(dashed).to.not.have.property('compact-json');
+
+    const aliased = parseArguments(['--variant', 'rs6025', '--cj']);
+    expect(aliased.compactJson).to.equal(true);
+    expect(aliased).to.not.have.property('cj');
+
+    const camel = parseArguments(['--variant', 'rs6025', '--compactJson']);
+    expect(camel.compactJson).to.equal(true);
+
+    const negated = parseArguments(['--variant', 'rs6025', '--no-compact-json']);
+    expect(negated.compactJson).to.equal(false);
   });
 });
