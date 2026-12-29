@@ -22,7 +22,7 @@
     "maxRetryDelayMs": 10000,
     "postConcurrency": 1,
     "maxPostConcurrency": 2,
-    "minIntervalMs": 100,
+    "minIntervalMs": 70,
     "retry": {
       "maxRetries": 4,
       "baseDelayMs": 1000,

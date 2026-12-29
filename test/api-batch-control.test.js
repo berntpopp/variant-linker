@@ -4,6 +4,7 @@ const sinon = require('sinon');
 const { orderedChunks } = require('../src/api/orderedChunks');
 const { createOriginScheduler } = require('../src/api/originScheduler');
 const { delay } = require('../src/api/requestContext');
+const apiConfig = require('../config/apiConfig.json');
 const proxyquire = require('proxyquire').noCallThru();
 const axios = require('axios').default;
 
@@ -128,6 +129,7 @@ describe('Shared per-origin request quota and cooldown', () => {
 
   it('paces VEP and Recoder together while keeping different origins independent', async () => {
     const clock = sinon.useFakeTimers();
+    const minIntervalMs = apiConfig.requests.minIntervalMs;
     const scheduler = createOriginScheduler();
     const started = [];
     await scheduler.acquire(url, signal(), 10000);
@@ -135,11 +137,31 @@ describe('Shared per-origin request quota and cooldown', () => {
       .acquire('https://rest.ensembl.org/variant_recoder/human', signal(), 10000)
       .then(() => started.push(Date.now()));
     await scheduler.acquire('https://grch37.rest.ensembl.org/vep/human/region', signal(), 10000);
-    await clock.tickAsync(99);
+    await clock.tickAsync(minIntervalMs - 1);
     assert.deepEqual(started, []);
     await clock.tickAsync(1);
     await same;
-    assert.deepEqual(started, [100]);
+    assert.deepEqual(started, [minIntervalMs]);
+  });
+
+  it('spaces bursts by configured minIntervalMs and stays safely below 15 req/s', async () => {
+    const clock = sinon.useFakeTimers();
+    const minIntervalMs = apiConfig.requests.minIntervalMs;
+    assert.equal(minIntervalMs, 70);
+    assert(1000 / minIntervalMs < 15, 'default pacing must stay below 15 req/s');
+    const scheduler = createOriginScheduler();
+    const started = [];
+    const burst = Promise.all(
+      Array.from({ length: 10 }, () =>
+        scheduler.acquire(url, signal(), 10000).then(() => started.push(Date.now()))
+      )
+    );
+    await clock.runAllAsync();
+    await burst;
+    assert.deepEqual(
+      started,
+      Array.from({ length: 10 }, (_, index) => index * minIntervalMs)
+    );
   });
 
   it('extends already queued waits for full Retry-After and never shortens cooldown', async () => {
@@ -225,6 +247,7 @@ describe('Shared per-origin request quota and cooldown', () => {
 
   it('recovers its configured rate floor when the server advertises a higher allowance', async () => {
     const clock = sinon.useFakeTimers();
+    const minIntervalMs = apiConfig.requests.minIntervalMs;
     const scheduler = createOriginScheduler();
     scheduler.observe(url, { 'x-ratelimit-limit': '1', 'x-ratelimit-period': '1' });
     await scheduler.acquire(url, signal(), 10000);
@@ -233,7 +256,9 @@ describe('Shared per-origin request quota and cooldown', () => {
     const queued = scheduler.acquire(url, signal(), 10000).then(() => {
       sent = true;
     });
-    await clock.tickAsync(100);
+    await clock.tickAsync(minIntervalMs - 1);
+    assert.equal(sent, false);
+    await clock.tickAsync(1);
     assert.equal(sent, true);
     await queued;
   });
@@ -302,6 +327,7 @@ describe('Opt-in POST worker integration', () => {
 
   it('shares activated origin pacing with later default-context requests', async () => {
     const clock = sinon.useFakeTimers();
+    const minIntervalMs = apiConfig.requests.minIntervalMs;
     const scheduler = createOriginScheduler();
     const { fetchApi } = proxyquire('../src/apiHelper', {
       './api/originScheduler': { createOriginScheduler: () => scheduler },
@@ -313,11 +339,11 @@ describe('Opt-in POST worker integration', () => {
     });
     await fetchApi('/one', {}, false, 'GET', null, null, { postConcurrency: 2 });
     const second = fetchApi('/two');
-    await clock.tickAsync(99);
+    await clock.tickAsync(minIntervalMs - 1);
     assert.deepEqual(starts, [0]);
     await clock.tickAsync(1);
     await second;
-    assert.deepEqual(starts, [0, 100]);
+    assert.deepEqual(starts, [0, minIntervalMs]);
   });
 });
 
