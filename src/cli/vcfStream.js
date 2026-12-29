@@ -3,7 +3,7 @@ const defaults = require('../../config/cliDefaults.json');
 const fs = require('fs');
 const { finished } = require('stream/promises');
 const { iterateVcfRecords } = require('../vcfReader');
-const { prepareStream, processAndOutputChunk } = require('./stream');
+const { prepareStream, processAndOutputChunk, openFailedWriter } = require('./stream');
 const { formatAnnotationsToVcf } = require('../vcfFormatter');
 const { formatToTabular } = require('../dataExtractor');
 const { writeOutput } = require('./write');
@@ -25,6 +25,8 @@ async function processVcfStream(params) {
       throw new Error('--stream cannot save onto its input: both paths are the same file');
   }
   const common = await prepareStream(params);
+  const failedWriter = params.failedOut ? await openFailedWriter(params.failedOut) : null;
+  common.failedWriter = failedWriter;
   const destination = savePath ? fs.createWriteStream(savePath) : process.stdout;
   // Observe errors immediately, including opening an invalid destination for an empty input.
   const completion = savePath ? finished(destination) : null;
@@ -88,8 +90,10 @@ async function processVcfStream(params) {
       destination.end();
       await completion;
     }
+    if (failedWriter) await failedWriter.close();
   } finally {
     if (savePath) destination.destroy();
+    failedWriter?.destroy();
   }
   if (common.streamState.failed) {
     console.error('Failed inputs: ' + common.streamState.failed);

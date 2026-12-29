@@ -103,6 +103,10 @@ function parseArguments(rawArgs) {
         description: 'Enable caching of API responses',
         type: 'boolean',
       })
+      .option('cache-dir', {
+        description: 'Directory for persistent disk cache (implies --cache)',
+        type: 'string',
+      })
       .option('semver', {
         alias: 'sv',
         description: 'Show semantic version details and exit',
@@ -153,6 +157,16 @@ function parseArguments(rawArgs) {
       })
       .option('stream', {
         description: 'Process VCF records in bounded chunks; inheritance requires full-file mode',
+        type: 'boolean',
+      })
+      .option('failed-out', {
+        description:
+          'Write failed inputs to a replayable dead-letter file (stdin and --stream only)',
+        type: 'string',
+      })
+      .option('clinical-columns', {
+        description:
+          'Include allele-matched clinical columns (Exon, ClinVar, gnomADe_AF, gnomADg_AF) in CSV/TSV output',
         type: 'boolean',
       })
       .option('spreadsheet-safe', {

@@ -35,6 +35,7 @@ export interface RequestOptions {
   postConcurrency?: number;
   liftoverMapConcurrency?: number;
   paced?: boolean;
+  cacheDir?: string;
 }
 
 export interface ProxyConfig {
@@ -123,6 +124,7 @@ export interface AnalysisParams extends FeatureParams {
   columnConfig?: Column[];
   spreadsheetSafe?: boolean;
   compactJson?: boolean;
+  clinicalColumns?: boolean;
   jsonPieces?: boolean;
 }
 export interface ProcessingResult {
@@ -171,11 +173,19 @@ export interface CliParams extends Omit<AnalysisParams, 'variants' | 'sampleMap'
   ped?: string;
   chunkSize?: number;
   stream?: boolean;
+  failedOut?: string;
+  cacheDir?: string;
   proxy?: string;
   proxyAuth?: string;
   help?: boolean;
   version?: boolean;
   semver?: boolean;
+}
+export interface FailedWriter {
+  writeInputs(inputs: string[], reason: unknown): Promise<void>;
+  writeVcfEntries(entries: VcfEntry[], headerLines?: string[]): Promise<void>;
+  close(): Promise<void>;
+  destroy(): void;
 }
 export interface StreamParams extends Omit<CliParams, 'variants' | 'sampleMap'> {
   variants?: string[];
@@ -185,4 +195,5 @@ export interface StreamParams extends Omit<CliParams, 'variants' | 'sampleMap'> 
   streamState: { failed: number };
   columnConfig: Column[];
   destination?: any;
+  failedWriter?: FailedWriter | null;
 }

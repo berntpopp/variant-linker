@@ -31,11 +31,14 @@ async function main() {
       params.apiBaseUrl ||
       params.requestOptions?.baseUrl ||
       (!explicitAssembly ? process.env.ENSEMBL_BASE_URL : undefined);
+    const cacheDir = params.cacheDir || params.requestOptions?.cacheDir;
+    if (cacheDir) params.cache = true;
     params.requestOptions = {
       ...params.requestOptions,
       ...(baseUrl ? { baseUrl } : {}),
       ...(params.apiTimeout !== undefined ? { timeoutMs: params.apiTimeout } : {}),
       ...(params.apiConcurrency !== undefined ? { postConcurrency: params.apiConcurrency } : {}),
+      ...(cacheDir ? { cacheDir } : {}),
     };
     params.isStreaming =
       !params.variant &&

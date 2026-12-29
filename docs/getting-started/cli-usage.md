@@ -29,44 +29,47 @@ A multi-allelic rsID such as `rs6025` returns every allele, also with `--variant
 
 ## All options
 
-| Option                    | Alias  | Purpose                                                          |
-| ------------------------- | ------ | ---------------------------------------------------------------- |
-| `--variant`               | `-v`   | Single input.                                                    |
-| `--variants`              | `-vs`  | Comma-separated inputs.                                          |
-| `--variants-file`         | `-vf`  | Variant text file.                                               |
-| `--vcf-input`             | `-vi`  | VCF file path.                                                   |
-| `--output`                | `-o`   | `JSON` (default), `CSV`, `TSV`, `SCHEMA`, `VCF`.                 |
-| `--output-file`           | `-of`  | Output path.                                                     |
-| `--save`                  | `-s`   | Filename to save results (alternative to --output-file).         |
-| `--assembly`              |        | `hg38` (default), `hg19`, `hg19tohg38`.                          |
-| `--vep_params`            | `-vp`  | Comma-separated VEP `key=value` options.                         |
-| `--recoder_params`        | `-rp`  | Comma-separated Recoder `key=value` options.                     |
-| `--filter`                | `-f`   | JSON-encoded result filter.                                      |
-| `--pick-output`           | `-po`  | Retain only the VEP-picked consequence (`flag_pick=1`).          |
-| `--scoring_config_path`   | `-scp` | Scoring configuration directory.                                 |
-| `--ped`                   | `-p`   | PED pedigree file (plain or gzipped).                            |
-| `--calculate-inheritance` | `-ci`  | Infer inheritance using genotype and pedigree/trio context.      |
-| `--sample-map`            | `-sm`  | Three sample IDs in index,mother,father order.                   |
-| `--bed-file`              | `-bf`  | BED path (`.bed` or `.bed.gz`); repeat for multiple files.       |
-| `--gene-list`             | `-gl`  | Gene-list path; repeat for multiple files.                       |
-| `--json-genes`            | `-jg`  | JSON gene path; repeat for multiple files.                       |
-| `--json-gene-mapping`     |        | JSON object with `identifier` and optional `dataFields`.         |
-| `--stream`                |        | Process a VCF in bounded record chunks.                          |
-| `--chunk-size`            | `-cs`  | Logical streaming chunk size (default `200`).                    |
-| `--spreadsheet-safe`      |        | Protect CSV/TSV text cells for spreadsheet import.               |
-| `--compact-json`          | `-cj`  | Emit compact single-line JSON/SCHEMA output without indentation. |
-| `--cache`                 | `-C`   | Enable request caching.                                          |
-| `--api-base-url`          |        | Explicit Ensembl-compatible endpoint.                            |
-| `--api-timeout`           |        | Per-attempt timeout in milliseconds (default 60,000).            |
-| `--api-concurrency`       |        | Simultaneous POST batches: `1` (default) or `2`.                 |
-| `--proxy`                 |        | HTTP proxy URL.                                                  |
-| `--proxy-auth`            |        | `username:password`; requires `--proxy`.                         |
-| `--config`                | `-c`   | JSON config; explicit CLI options take precedence.               |
-| `--debug`                 | `-d`   | Repeat for diagnostic levels 1–3.                                |
-| `--log_file`              | `-lf`  | Diagnostic log path.                                             |
-| `--semver`                | `-sv`  | Display semantic-version details and exit.                       |
-| `--version`               | `-V`   | Display version.                                                 |
-| `--help`                  | `-h`   | Display generated help.                                          |
+| Option                    | Alias  | Purpose                                                                                  |
+| ------------------------- | ------ | ---------------------------------------------------------------------------------------- |
+| `--variant`               | `-v`   | Single input.                                                                            |
+| `--variants`              | `-vs`  | Comma-separated inputs.                                                                  |
+| `--variants-file`         | `-vf`  | Variant text file.                                                                       |
+| `--vcf-input`             | `-vi`  | VCF file path.                                                                           |
+| `--output`                | `-o`   | `JSON` (default), `CSV`, `TSV`, `SCHEMA`, `VCF`.                                         |
+| `--output-file`           | `-of`  | Output path.                                                                             |
+| `--save`                  | `-s`   | Filename to save results (alternative to --output-file).                                 |
+| `--assembly`              |        | `hg38` (default), `hg19`, `hg19tohg38`.                                                  |
+| `--vep_params`            | `-vp`  | Comma-separated VEP `key=value` options.                                                 |
+| `--recoder_params`        | `-rp`  | Comma-separated Recoder `key=value` options.                                             |
+| `--filter`                | `-f`   | JSON-encoded result filter.                                                              |
+| `--pick-output`           | `-po`  | Retain only the VEP-picked consequence (`flag_pick=1`).                                  |
+| `--scoring_config_path`   | `-scp` | Scoring configuration directory.                                                         |
+| `--ped`                   | `-p`   | PED pedigree file (plain or gzipped).                                                    |
+| `--calculate-inheritance` | `-ci`  | Infer inheritance using genotype and pedigree/trio context.                              |
+| `--sample-map`            | `-sm`  | Three sample IDs in index,mother,father order.                                           |
+| `--bed-file`              | `-bf`  | BED path (`.bed` or `.bed.gz`); repeat for multiple files.                               |
+| `--gene-list`             | `-gl`  | Gene-list path; repeat for multiple files.                                               |
+| `--json-genes`            | `-jg`  | JSON gene path; repeat for multiple files.                                               |
+| `--json-gene-mapping`     |        | JSON object with `identifier` and optional `dataFields`.                                 |
+| `--stream`                |        | Process a VCF in bounded record chunks.                                                  |
+| `--failed-out`            |        | Write failed inputs to a `0600` replayable dead-letter file (stdin and `--stream` only). |
+| `--chunk-size`            | `-cs`  | Logical streaming chunk size (default `200`).                                            |
+| `--spreadsheet-safe`      |        | Protect CSV/TSV text cells for spreadsheet import.                                       |
+| `--compact-json`          | `-cj`  | Emit compact single-line JSON/SCHEMA output without indentation.                         |
+| `--clinical-columns`      |        | Include allele-matched clinical columns (`Exon`, `ClinVar`, `gnomADe_AF`, `gnomADg_AF`). |
+| `--cache`                 | `-C`   | Enable request caching.                                                                  |
+| `--cache-dir`             |        | Directory for persistent disk cache (implies `--cache`).                                 |
+| `--api-base-url`          |        | Explicit Ensembl-compatible endpoint.                                                    |
+| `--api-timeout`           |        | Per-attempt timeout in milliseconds (default 60,000).                                    |
+| `--api-concurrency`       |        | Simultaneous POST batches: `1` (default) or `2`.                                         |
+| `--proxy`                 |        | HTTP proxy URL.                                                                          |
+| `--proxy-auth`            |        | `username:password`; requires `--proxy`.                                                 |
+| `--config`                | `-c`   | JSON config; explicit CLI options take precedence.                                       |
+| `--debug`                 | `-d`   | Repeat for diagnostic levels 1–3.                                                        |
+| `--log_file`              | `-lf`  | Diagnostic log path.                                                                     |
+| `--semver`                | `-sv`  | Display semantic-version details and exit.                                               |
+| `--version`               | `-V`   | Display version.                                                                         |
+| `--help`                  | `-h`   | Display generated help.                                                                  |
 
 Inputs are sent to the selected annotation service. Debug logs can contain variant
 and annotation data; review logs before sharing them.
@@ -106,6 +109,20 @@ Streaming retains whole multiallelic records and respects output backpressure.
 One record can exceed the logical chunk size; duplicate records count toward it.
 Inheritance is rejected with `--stream` because it needs full-file context.
 Stdin chunks are also unsuitable for cohort-wide compound-heterozygous inference.
+
+Use `--failed-out <file>` in stdin or `--stream` mode to export failed inputs to a
+`0600` dead-letter file in native replayable format (1-per-line original inputs with
+`# error:` comments for stdin, or original VCF header + complete original VCF lines
+deduplicated by source record for `--stream`). Replay stdin dead letters directly with
+`--variants-file <file>` or VCF dead letters with `--vcf-input <file> --stream`.
+Partially failed multiallelic VCF records may appear in both the main output (for
+annotated alleles) and `--failed-out` (for replay of the complete record). `--failed-out`
+is rejected in full-file mode and cannot alias `--vcf-input`, `--variants-file`, `--save`,
+or `--output-file`.
+
+Pass `--clinical-columns` to append opt-in allele-matched `Exon`, `ClinVar`, `gnomADe_AF`,
+and `gnomADg_AF` columns to CSV/TSV output. Pass `--cache-dir <dir>` to enable a
+run-scoped persistent disk cache (implies `--cache`).
 
 ## Enrichment and filtering
 

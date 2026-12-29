@@ -54,6 +54,40 @@ function readVariantsFromFile(filePath) {
   }
 }
 
+/** Resolve a path canonically even when the final file does not yet exist or is a dangling symlink.
+ * @param {string} filePath @param {number} [depth] @returns {string} */
+function resolveCanonicalPath(filePath, depth = 0) {
+  const absolute = path.resolve(filePath);
+  try {
+    return fs.realpathSync(absolute);
+  } catch {
+    if (depth < 16) {
+      try {
+        if (fs.lstatSync(absolute).isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(absolute);
+          return resolveCanonicalPath(path.resolve(path.dirname(absolute), linkTarget), depth + 1);
+        }
+      } catch {
+        // Fall through to parent resolution when entry does not exist.
+      }
+    }
+    try {
+      return path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute));
+    } catch {
+      return absolute;
+    }
+  }
+}
+
+/** Detect whether two paths refer to the same file via stat dev/ino or canonical path equality.
+ * @param {string} pathA @param {string} pathB @returns {boolean} */
+function pathsAliasSameFile(pathA, pathB) {
+  const statA = fs.statSync(pathA, { bigint: true, throwIfNoEntry: false });
+  const statB = fs.statSync(pathB, { bigint: true, throwIfNoEntry: false });
+  if (statA && statB && statA.dev === statB.dev && statA.ino === statB.ino) return true;
+  return resolveCanonicalPath(pathA) === resolveCanonicalPath(pathB);
+}
+
 /** @param {import('../analysisTypes').CliParams} params */
 function validateParams(params) {
   if (
@@ -125,6 +159,35 @@ function validateParams(params) {
   const savePath = params.save || params.outputFile;
   if (savePath && !fs.statSync(path.dirname(savePath), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`Cannot save to ${savePath}: its directory does not exist`);
+  }
+
+  if (params.failedOut !== undefined) {
+    if (typeof params.failedOut !== 'string' || !params.failedOut.trim()) {
+      throw new Error('--failed-out requires a non-empty file path');
+    }
+    if (!params.stream && !params.isStreaming) {
+      throw new Error('--failed-out is only supported in stdin streaming mode or with --stream');
+    }
+    if (!fs.statSync(path.dirname(params.failedOut), { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(
+        `Cannot write failed inputs to ${params.failedOut}: its directory does not exist`
+      );
+    }
+    const failedStat = fs.statSync(params.failedOut, { bigint: true, throwIfNoEntry: false });
+    if (failedStat?.isDirectory()) {
+      throw new Error(`Cannot write failed inputs to ${params.failedOut}: path is a directory`);
+    }
+    const protectedPaths = [
+      ['--vcf-input', typeof params.vcfInput === 'string' ? params.vcfInput : undefined],
+      ['--variants-file', params.variantsFile],
+      ['--save', params.save],
+      ['--output-file', params.outputFile],
+    ];
+    for (const [flag, otherPath] of protectedPaths) {
+      if (otherPath && pathsAliasSameFile(params.failedOut, otherPath)) {
+        throw new Error(`--failed-out cannot alias ${flag}: both paths refer to the same file`);
+      }
+    }
   }
 
   resolveRequestOptions({
