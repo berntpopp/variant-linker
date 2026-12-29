@@ -1,7 +1,7 @@
 # CLI reference
 
 Run `npx variant-linker --help`, or `npm install --global variant-linker`.
-Node.js 22.14+ is required. For integration, see the [API](api-usage.md) and
+Node.js `>=22.14.0` is required. For integration, see the [API](api-usage.md) and
 [browser/package guide](../guide/browser-and-package.md).
 
 ## Inputs and basic usage
@@ -16,54 +16,57 @@ variant-linker --variant "1-65568-A-C" --output TSV
 variant-linker --variant "7:117559600-117559609:DEL" --output VCF
 variant-linker --variants "rs6025,rs1799963" --output JSON
 variant-linker --variants-file variants.txt --output TSV
-variant-linker --vcf-input family.vcf --output VCF --output-file annotated.vcf
-cat variants.txt | variant-linker --output TSV --chunk-size 100
+variant-linker --vcf-input family.vcf.gz --output VCF --output-file annotated.vcf
+cat variants.txt | variant-linker --output TSV --chunk-size 200
 ```
 
 Supported inputs include rsIDs, HGVS, VCF-style coordinates, and CNVs expressed
 as `chrom:start-end:DEL`, `DUP` or `CNV`. Use `--vcf-input` for a complete VCF
-with headers and sample genotypes. Variant text files contain one input per line.
+with headers and sample genotypes. Gzipped and BGZF-compressed `.vcf.gz`, `.bed.gz`,
+gene-list, PED, and variant text inputs are decompressed transparently. Variant text
+files contain one input per line.
 A multi-allelic rsID such as `rs6025` returns every allele, also with `--variant`.
 
 ## All options
 
-| Option                    | Alias  | Purpose                                                     |
-| ------------------------- | ------ | ----------------------------------------------------------- |
-| `--variant`               | `-v`   | Single input.                                               |
-| `--variants`              | `-vs`  | Comma-separated inputs.                                     |
-| `--variants-file`         | `-vf`  | Variant text file.                                          |
-| `--vcf-input`             | `-vi`  | VCF file path.                                              |
-| `--output`                | `-o`   | `JSON` (default), `CSV`, `TSV`, `SCHEMA`, `VCF`.            |
-| `--output-file`           | `-of`  | Output path.                                                |
-| `--save`                  | `-s`   | Filename to save results (alternative to --output-file).    |
-| `--assembly`              |        | `hg38` (default), `hg19`, `hg19tohg38`.                     |
-| `--vep_params`            | `-vp`  | Comma-separated VEP `key=value` options.                    |
-| `--recoder_params`        | `-rp`  | Comma-separated Recoder `key=value` options.                |
-| `--filter`                | `-f`   | JSON-encoded result filter.                                 |
-| `--pick-output`           | `-po`  | Retain selected transcript output.                          |
-| `--scoring_config_path`   | `-scp` | Scoring configuration directory.                            |
-| `--ped`                   | `-p`   | PED pedigree file.                                          |
-| `--calculate-inheritance` | `-ci`  | Infer inheritance using genotype and pedigree/trio context. |
-| `--sample-map`            | `-sm`  | Three sample IDs in index,mother,father order.              |
-| `--bed-file`              | `-bf`  | BED path; repeat for multiple files.                        |
-| `--gene-list`             | `-gl`  | Gene-list path; repeat for multiple files.                  |
-| `--json-genes`            | `-jg`  | JSON gene path; repeat for multiple files.                  |
-| `--json-gene-mapping`     |        | JSON object with `identifier` and optional `dataFields`.    |
-| `--stream`                |        | Process a VCF in bounded record chunks.                     |
-| `--chunk-size`            | `-cs`  | Logical streaming chunk size (default 100).                 |
-| `--spreadsheet-safe`      |        | Protect CSV/TSV text cells for spreadsheet import.          |
-| `--cache`                 | `-C`   | Enable request caching.                                     |
-| `--api-base-url`          |        | Explicit Ensembl-compatible endpoint.                       |
-| `--api-timeout`           |        | Per-attempt timeout in milliseconds (default 60,000).       |
-| `--api-concurrency`       |        | Simultaneous POST batches: `1` (default) or `2`.            |
-| `--proxy`                 |        | HTTP proxy URL.                                             |
-| `--proxy-auth`            |        | `username:password`; requires `--proxy`.                    |
-| `--config`                | `-c`   | JSON config; explicit CLI options take precedence.          |
-| `--debug`                 | `-d`   | Repeat for diagnostic levels 1–3.                           |
-| `--log_file`              | `-lf`  | Diagnostic log path.                                        |
-| `--semver`                | `-sv`  | Display semantic-version details and exit.                  |
-| `--version`               | `-V`   | Display version.                                            |
-| `--help`                  | `-h`   | Display generated help.                                     |
+| Option                    | Alias  | Purpose                                                          |
+| ------------------------- | ------ | ---------------------------------------------------------------- |
+| `--variant`               | `-v`   | Single input.                                                    |
+| `--variants`              | `-vs`  | Comma-separated inputs.                                          |
+| `--variants-file`         | `-vf`  | Variant text file.                                               |
+| `--vcf-input`             | `-vi`  | VCF file path.                                                   |
+| `--output`                | `-o`   | `JSON` (default), `CSV`, `TSV`, `SCHEMA`, `VCF`.                 |
+| `--output-file`           | `-of`  | Output path.                                                     |
+| `--save`                  | `-s`   | Filename to save results (alternative to --output-file).         |
+| `--assembly`              |        | `hg38` (default), `hg19`, `hg19tohg38`.                          |
+| `--vep_params`            | `-vp`  | Comma-separated VEP `key=value` options.                         |
+| `--recoder_params`        | `-rp`  | Comma-separated Recoder `key=value` options.                     |
+| `--filter`                | `-f`   | JSON-encoded result filter.                                      |
+| `--pick-output`           | `-po`  | Retain only the VEP-picked consequence (`flag_pick=1`).          |
+| `--scoring_config_path`   | `-scp` | Scoring configuration directory.                                 |
+| `--ped`                   | `-p`   | PED pedigree file (plain or gzipped).                            |
+| `--calculate-inheritance` | `-ci`  | Infer inheritance using genotype and pedigree/trio context.      |
+| `--sample-map`            | `-sm`  | Three sample IDs in index,mother,father order.                   |
+| `--bed-file`              | `-bf`  | BED path (`.bed` or `.bed.gz`); repeat for multiple files.       |
+| `--gene-list`             | `-gl`  | Gene-list path; repeat for multiple files.                       |
+| `--json-genes`            | `-jg`  | JSON gene path; repeat for multiple files.                       |
+| `--json-gene-mapping`     |        | JSON object with `identifier` and optional `dataFields`.         |
+| `--stream`                |        | Process a VCF in bounded record chunks.                          |
+| `--chunk-size`            | `-cs`  | Logical streaming chunk size (default `200`).                    |
+| `--spreadsheet-safe`      |        | Protect CSV/TSV text cells for spreadsheet import.               |
+| `--compact-json`          | `-cj`  | Emit compact single-line JSON/SCHEMA output without indentation. |
+| `--cache`                 | `-C`   | Enable request caching.                                          |
+| `--api-base-url`          |        | Explicit Ensembl-compatible endpoint.                            |
+| `--api-timeout`           |        | Per-attempt timeout in milliseconds (default 60,000).            |
+| `--api-concurrency`       |        | Simultaneous POST batches: `1` (default) or `2`.                 |
+| `--proxy`                 |        | HTTP proxy URL.                                                  |
+| `--proxy-auth`            |        | `username:password`; requires `--proxy`.                         |
+| `--config`                | `-c`   | JSON config; explicit CLI options take precedence.               |
+| `--debug`                 | `-d`   | Repeat for diagnostic levels 1–3.                                |
+| `--log_file`              | `-lf`  | Diagnostic log path.                                             |
+| `--semver`                | `-sv`  | Display semantic-version details and exit.                       |
+| `--version`               | `-V`   | Display version.                                                 |
+| `--help`                  | `-h`   | Display generated help.                                          |
 
 Inputs are sent to the selected annotation service. Debug logs can contain variant
 and annotation data; review logs before sharing them.
@@ -80,12 +83,22 @@ and annotation data; review logs before sharing them.
 
 CSV quotes delimiters and quotes. TSV escapes tabs, newlines and backslashes.
 `--spreadsheet-safe` protects potentially executable text cells; signed numbers
-remain numeric. Diagnostics go to stderr. **Any failed input or chunk gives a
-nonzero exit status**, even when partial output has been written. Check pipeline
-exit status before considering output complete.
+remain numeric. `--compact-json` (`-cj`) removes indentation from complete `JSON`
+and `SCHEMA` output (in the JavaScript library, `compactJson` applies to CLI and
+`filterAndFormatResults`, while `analyzeVariant` returns JavaScript objects for
+`JSON`). For line-delimited JSON records from a complete JSON run, pipe through
+`jq -c '.annotationData[]'`. For BGZF-compressed VCF output compatible with
+`tabix`, pipe VCF output to `| bgzip > annotated.vcf.gz`. Diagnostics go to stderr.
+**Any failed input or chunk gives a nonzero exit status**, even when partial output
+has been written. Check pipeline exit status before considering output complete.
 
 ```bash
-variant-linker --vcf-input large.vcf --stream --chunk-size 100 --output VCF > annotated.vcf
+# Bounded VCF streaming (plain or .vcf.gz / BGZF input)
+variant-linker --vcf-input large.vcf.gz --stream --chunk-size 200 --output VCF > annotated.vcf
+
+# Opt-in higher-throughput streaming recipe (2 concurrent 200-variant VEP POST batches)
+variant-linker --vcf-input large.vcf.gz --stream --chunk-size 400 --api-concurrency 2 --output VCF | bgzip > annotated.vcf.gz
+
 variant-linker --vcf-input large.vcf --stream --output JSON > annotations.ndjson
 ```
 
@@ -100,10 +113,15 @@ Stdin chunks are also unsuitable for cohort-wide compound-heterozygous inference
 variant-linker --vcf-input family.vcf --ped family.ped --calculate-inheritance --output JSON
 variant-linker --vcf-input trio.vcf --calculate-inheritance --sample-map "child,mother,father" --output VCF
 variant-linker --variants-file variants.txt --scoring_config_path scoring/nephro_variant_score --output CSV
-variant-linker --vcf-input sample.vcf --bed-file regions.bed --gene-list panel.txt --output JSON
+variant-linker --vcf-input sample.vcf.gz --bed-file regions.bed.gz --gene-list panel.txt --output JSON
+variant-linker --vcf-input sample.vcf --bed-file regions.bed --filter '{"user_feature_overlap.*.type":{"eq":"region"}}' --output JSON
 variant-linker --variant rs6025 --json-genes genes.json --json-gene-mapping '{"identifier":"gene_symbol","dataFields":["panel_name"]}' --output JSON
-variant-linker --variant rs6025 --vep_params "flag_pick=1,hgvs=1" --pick-output --output TSV
+variant-linker --variant rs6025 --vep_params "hgvs=1" --pick-output --output TSV
 ```
+
+`--pick-output` automatically sends `flag_pick=1` to VEP so all transcript consequences
+remain available during upstream enrichment and scoring before filtering the formatted
+output to the picked consequence.
 
 Scoring directories contain `variable_assignment_config.json` and
 `formula_config.json`. Formulas use a restricted expression language; arbitrary
@@ -112,6 +130,9 @@ JavaScript is rejected. See [scoring](../guides/scoring-engine.md),
 [custom annotations](../guides/custom-annotations.md) for formats.
 
 `--filter` takes the JSON filter syntax described in [filtering](../guide/browser-and-package.md#results-filtering-and-downloads).
+To retain only variants overlapping a BED region without dropping compound-heterozygous
+partners before inheritance analysis, combine `--bed-file` with
+`--filter '{"user_feature_overlap.*.type":{"eq":"region"}}'`.
 VCF filtering retains the complete original record and ALT list when any of its
 annotations survives. Transcript selection does not invent missing transcripts.
 

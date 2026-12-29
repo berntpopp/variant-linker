@@ -22,16 +22,17 @@ Cache configuration is defined in `config/apiConfig.json`:
   "cache": {
     "memory": {
       "maxSize": 100,
-      "ttl": 300000,
-      "sizeCalculation": {
-        "enabled": false
-      }
+      "maxBytes": 67108864,
+      "ttl": 300000
     },
     "persistent": {
       "enabled": false,
       "location": "~/.cache/variant-linker",
       "ttl": 86400000,
-      "maxSize": "100MB"
+      "maxSize": "100MB",
+      "lockTimeoutMs": 10000,
+      "lockPollMs": 10,
+      "cleanupIntervalMs": 60000
     }
   }
 }
@@ -39,16 +40,19 @@ Cache configuration is defined in `config/apiConfig.json`:
 
 ### Memory Cache Options
 
-- **`maxSize`**: Maximum number of entries in memory cache (default: 100)
-- **`ttl`**: Default time-to-live in milliseconds (default: 300000 = 5 minutes)
-- **`sizeCalculation.enabled`**: Enable size-based eviction (currently disabled)
+- **`maxSize`**: Maximum number of entries in memory cache (default: `100`)
+- **`maxBytes`**: Maximum estimated memory footprint in bytes (default: `67108864` = 64 MiB)
+- **`ttl`**: Default time-to-live in milliseconds (default: `300000` = 5 minutes)
 
 ### Persistent Cache Options
 
-- **`enabled`**: Enable/disable persistent caching (default: false)
+- **`enabled`**: Enable/disable persistent caching (default: `false`)
 - **`location`**: Directory for cache files (default: `~/.cache/variant-linker`)
-- **`ttl`**: Default TTL for persistent cache (default: 86400000 = 24 hours)
-- **`maxSize`**: Maximum total size of persistent cache (e.g., "100MB", "1GB")
+- **`ttl`**: Default TTL for persistent cache (default: `86400000` = 24 hours)
+- **`maxSize`**: Maximum total size of persistent cache (e.g., `"100MB"`, `"1GB"`)
+- **`lockTimeoutMs`**: Maximum wait time for acquiring the writer lock (default: `10000`)
+- **`lockPollMs`**: Polling interval while waiting for the writer lock (default: `10`)
+- **`cleanupIntervalMs`**: Minimum interval between background expiration sweeps (default: `60000`)
 
 ## API Usage
 

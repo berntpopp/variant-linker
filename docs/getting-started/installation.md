@@ -4,9 +4,9 @@ Before installing Variant-Linker, ensure you have [Node.js](https://nodejs.org/)
 
 ## Prerequisites
 
-- **Node.js**: Version 14.0 or higher
+- **Node.js**: Version `>=22.14.0`
 - **npm**: Usually comes with Node.js installation
-- **Git**: For cloning the repository
+- **Git**: For cloning the repository (when installing from source)
 
 ## Installation Steps
 
@@ -53,15 +53,15 @@ If the installation was successful, you should see JSON output with variant anno
 
 ## Alternative Installation Methods
 
-### Using npm (Future Release)
+### Using npm (`v4.2.0+`)
 
-Once published to npm, you'll be able to install Variant-Linker directly:
+Install Variant-Linker directly from npm (requires Node.js `>=22.14.0`):
 
 ```bash
-# Global installation
+# Global CLI installation
 npm install -g variant-linker
 
-# Local installation for use as a library
+# Local installation for use as a library (CJS, native ESM named imports, and TypeScript types)
 npm install variant-linker
 ```
 
@@ -74,7 +74,7 @@ Docker support is planned for future releases, which will provide an isolated en
 ### Common Issues
 
 **Node.js Version Issues**
-If you encounter errors related to Node.js version compatibility, ensure you're using Node.js 14.0 or higher:
+If you encounter errors related to Node.js version compatibility, ensure you're using Node.js `>=22.14.0`:
 
 ```bash
 node --version
@@ -112,14 +112,11 @@ If you plan to contribute to Variant-Linker development:
 git clone https://github.com/berntpopp/variant-linker.git
 cd variant-linker
 
-# Install dependencies
-npm install
+# Install dependencies from the committed lockfile
+npm ci
 
-# Run tests to ensure everything works
-npm test
-
-# Run linting
-npm run lint
+# Run the full verification suite (lint, format, types, tests, coverage, build, docs)
+npm run verify
 ```
 
 ## Next Steps

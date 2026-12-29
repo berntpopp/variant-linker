@@ -9,7 +9,7 @@ The inheritance analysis module automatically examines genotype data and family 
 - **Clinical Genetics**: Identifying causative variants in family studies
 - **Research**: Filtering variants based on inheritance expectations
 - **Variant Prioritization**: Ranking variants by inheritance pattern compatibility
-- **Quality Control**: Validating family relationships and genotype data
+- **Mendelian Checking**: Detecting inheritance patterns consistent with pedigree genotypes
 
 ## Supported Inheritance Patterns
 
@@ -153,64 +153,50 @@ variant-linker \
 
 ### Inheritance Analysis Results
 
-When inheritance analysis is enabled, each variant annotation includes a `deducedInheritancePattern` object:
+When inheritance analysis is enabled, each variant annotation includes a `deducedInheritancePattern` object (`InheritanceResult`):
 
 ```json
 {
   "deducedInheritancePattern": {
-    "patterns": ["autosomal_recessive", "compound_heterozygous"],
-    "confidence": "high",
-    "patternDetails": {
-      "segregationStatus": "consistent",
-      "affectedCarriers": 2,
-      "unaffectedCarriers": 0,
-      "genotypeCounts": {
-        "homozygous_ref": 2,
-        "heterozygous": 4,
-        "homozygous_alt": 1
-      }
+    "prioritizedPattern": "compound_heterozygous",
+    "possiblePatterns": ["autosomal_dominant", "compound_heterozygous"],
+    "segregationStatus": {
+      "autosomal_dominant": "incomplete_penetrance",
+      "compound_heterozygous": "consistent"
+    },
+    "compHetDetails": {
+      "isCandidate": true,
+      "isPossible": false,
+      "geneSymbol": "ABCA4",
+      "partnerVariantKeys": ["1-94020000-C-T"],
+      "likelyPaternalKeys": ["1-94010000-G-A"],
+      "likelyMaternalKeys": ["1-94020000-C-T"],
+      "ambiguousKeys": []
     }
   }
 }
 ```
 
-#### Pattern Fields
+#### `InheritanceResult` Fields
 
-- **patterns**: Array of possible inheritance patterns
-- **confidence**: Confidence level (high, medium, low)
-- **patternDetails**: Additional analysis information
-- **segregationStatus**: Whether variant segregates with phenotype
-- **genotypeCounts**: Genotype distribution in family
+- **`prioritizedPattern`** (`string`): The highest-priority inheritance pattern selected for the variant (for example `de_novo`, `autosomal_dominant`, `autosomal_recessive`, `x_linked_dominant`, `x_linked_recessive`, `y_linked`, `mitochondrial`, `compound_heterozygous`, `compound_heterozygous_possible`, or `unknown`).
+- **`possiblePatterns`** (`string[]`): All candidate inheritance patterns compatible with the observed genotypes and pedigree structure.
+- **`segregationStatus`** (`Record<string, string>`): Map from candidate pattern name to its segregation status across the family.
+- **`compHetDetails`** (`object`, optional): Present when the variant is part of a compound heterozygous candidate or confirmed pair (`isCandidate`, `isPossible`, `geneSymbol`, `partnerVariantKeys`, `likelyPaternalKeys`, `likelyMaternalKeys`, `ambiguousKeys`, `error`).
+- **`compHetByGene`** (`Record<string, object>`, optional): Per-gene compound heterozygous details when a variant overlaps multiple genes.
+- **`error`** (`string`, optional): Present if inheritance deduction could not be completed for the variant.
 
-### Confidence Levels
-
-**High Confidence**
-
-- Clear segregation pattern
-- Sufficient family members
-- Consistent with single inheritance mode
-
-**Medium Confidence**
-
-- Some evidence for pattern
-- Limited family size or incomplete data
-- Multiple possible patterns
-
-**Low Confidence**
-
-- Insufficient data for pattern determination
-- Conflicting evidence
-- Complex inheritance not clearly resolved
+> **Note on `FORMAT` quality metrics**: In Wave 1, Variant-Linker evaluates only `GT` genotypes and pedigree relationships. Per-sample VCF `FORMAT` metrics (`GQ`, `DP`, `AD`) are **not** evaluated or filtered. Apply upstream VCF quality filtering (e.g., with `bcftools`) before running inheritance analysis, and inspect read-level evidence separately before clinical interpretation.
 
 ## Algorithm Details
 
 ### Pattern Detection Logic
 
-1. **Genotype Extraction**: Extract genotypes for all family members
-2. **Relationship Mapping**: Map family relationships from PED data
-3. **Segregation Analysis**: Analyze variant transmission patterns
-4. **Pattern Matching**: Compare observed patterns to expected inheritance models
-5. **Confidence Assessment**: Evaluate strength of evidence for each pattern
+1. **Genotype Extraction**: Extract `GT` genotypes for all family members
+2. **Relationship Mapping**: Map family relationships from PED data or `--sample-map`
+3. **Pattern Deduction**: Compare observed genotypes to Mendelian inheritance models
+4. **Segregation Checking**: Evaluate candidate patterns across available family members
+5. **Pattern Prioritization & Compound Het Merging**: Rank compatible patterns into `prioritizedPattern` and integrate gene-level compound heterozygous analysis
 
 ### Core Calculation Algorithm
 
@@ -288,61 +274,25 @@ THEN pattern = autosomal_recessive
 Pseudoautosomal regions use the GRCh37 or GRCh38 coordinates of the annotation's
 `assembly_name`. Without it, a position counts as pseudoautosomal only if both assemblies agree.
 
-#### 4. Segregation Scoring
+#### 4. Segregation Checking and Pattern Prioritization
 
-For extended families, segregation consistency is calculated:
-
-```
-segregation_score = (carriers_affected + non_carriers_unaffected) / total_informative_members
-```
-
-Where:
-
-- **carriers_affected**: Variant carriers who are affected
-- **non_carriers_unaffected**: Non-carriers who are unaffected
-- **total_informative_members**: All family members with both genotype and phenotype data
-
-Segregation categories:
-
-- **Perfect** (score = 1.0): Complete segregation with phenotype
-- **High** (score ≥ 0.8): Strong segregation evidence
-- **Moderate** (score ≥ 0.6): Some segregation support
-- **Low** (score < 0.6): Poor segregation
-
-#### 5. Confidence Calculation
-
-Confidence levels integrate multiple factors:
-
-```javascript
-confidence = calculateConfidence({
-  segregationScore,
-  familySize,
-  missingDataCount,
-  mendelianErrors,
-  patternConsistency,
-});
-```
-
-Confidence modifiers:
-
-- **High**: Large families (≥5), perfect segregation, no missing data
-- **Medium**: Small families (3-4), good segregation (≥0.8), minimal missing data
-- **Low**: Duo analysis, poor segregation (<0.8), significant missing data
+For extended families, each candidate pattern in `possiblePatterns` is checked against the
+genotypes and phenotypes of all informative family members and recorded in
+`segregationStatus` as a categorical status string. Variant-Linker does not emit numeric
+segregation scores or `confidence` levels; instead, `prioritizedPattern` selects the most
+specific compatible inheritance pattern according to the pattern priority order.
 
 ### De Novo Detection
 
-De novo variants are identified when:
+De novo variants are identified strictly from `GT` genotypes when:
 
-- Child has variant (heterozygous or homozygous)
-- Both parents lack the variant (homozygous reference)
-- High-quality genotype calls for all family members
-- No evidence of sample mix-up or technical errors
+- The index sample carries the alternate allele (heterozygous or homozygous alternate)
+- Every informative parent is homozygous reference (`0/0`)
 
-Additional checks for de novo calls:
-
-- **Allele balance**: Het calls should have ~50% alternate allele frequency
-- **Read depth**: Sufficient coverage in all trio members
-- **Quality scores**: High genotype quality (GQ) values
+Variant-Linker does **not** evaluate VCF `FORMAT` quality metrics (`GQ`, read depth `DP`,
+or allelic depth / allele balance `AD`) in Wave 1. A `de_novo` call reflects genotype calls
+alone and can be caused by low coverage, low genotype quality, parental mosaicism, or
+sample swaps; validate read-level metrics upstream or downstream before clinical use.
 
 ### Compound Heterozygous Detection
 
@@ -391,52 +341,39 @@ Split to:
 
 #### Missing Genotypes
 
-- Pattern reported as "unknown_missing_genotype"
-- Segregation analysis excludes missing samples
-- Confidence automatically reduced
+- Missing index genotypes are reported as `unknown_missing_genotype`
+- Missing parental or relative genotypes are treated as uninformative and can result in `_possible` candidate patterns
 
-#### Technical Replicates
+### Quality Control Boundaries
 
-- If duplicate samples detected, use highest quality call
-- Flag inconsistent genotypes between replicates
+Variant-Linker validates VCF/PED structure and evaluates Mendelian compatibility from `GT`
+genotypes, but does **not** perform read-level or population-level quality filtering in Wave 1:
 
-### Quality Control
-
-The analysis includes several quality control measures:
-
-- **Genotype Quality Filtering**: Remove low-quality genotype calls
-- **Mendelian Error Detection**: Identify inconsistent inheritance
-- **Sample Relationship Validation**: Verify expected family relationships
-- **Technical Artifact Filtering**: Remove likely technical errors
-
-Quality metrics tracked:
-
-- **Mendelian error rate**: Percentage of impossible inheritance patterns
-- **Missing data rate**: Proportion of missing genotypes
-- **Hardy-Weinberg equilibrium**: For population-level checks
-- **Allele balance**: For heterozygous call validation
+- **Not evaluated**: `GQ` (genotype quality), `DP` (read depth), `AD` (allelic depth / allele balance), Hardy-Weinberg equilibrium, and sample relatedness/sex checks.
+- **Recommended workflow**: Filter low-quality calls and verify pedigree relationships upstream (for example with `bcftools`, `peddy`, or `somalier`) before running `--calculate-inheritance`.
 
 ## Limitations and Considerations
 
 ### Technical Limitations
 
-- **Incomplete Penetrance**: Not explicitly modeled in current version
-- **Genomic Imprinting**: Parent-of-origin effects not fully considered
-- **Structural Variants**: Limited support for complex structural variations
-- **Mosaic Variants**: Low-level mosaicism may not be detected
+- **No `FORMAT` Metric Evaluation (Wave 1)**: `GQ`, `DP`, and `AD` are not inspected; genotype calls are taken at face value.
+- **No Physical Phasing**: Phased genotype separators (`0|1`) are not used to assign cis/trans phase.
+- **Genomic Imprinting**: Parent-of-origin imprinting effects are not modeled.
+- **Structural Variants**: Limited support for complex structural variations.
+- **Mosaic Variants**: Low-level mosaicism cannot be detected from `GT` calls alone.
 
 ### Data Requirements
 
-- **High-Quality Genotypes**: Reliable genotype calls essential
+- **Pre-Filtered Genotypes**: Reliable `GT` calls are essential because `FORMAT` quality fields are not filtered
 - **Complete Pedigree**: Missing family members reduce analysis power
 - **Accurate Phenotyping**: Affected status must be correctly assigned
 - **Consistent Sample Naming**: Sample IDs must match between VCF and PED files
 
 ### Interpretation Guidelines
 
-1. **Multiple Patterns**: Variants may show evidence for multiple inheritance patterns
-2. **Confidence Levels**: Consider confidence when interpreting results
-3. **Functional Validation**: Inheritance pattern alone insufficient for causality
+1. **Multiple Patterns**: Inspect `possiblePatterns` and `segregationStatus` alongside `prioritizedPattern`
+2. **Read-Level Review**: Verify `GQ`, `DP`, and `AD` in the source VCF or BAM/CRAM before acting on `de_novo` calls
+3. **Functional Validation**: Inheritance pattern alone is insufficient for causality
 4. **Clinical Context**: Integrate with clinical and functional evidence
 
 ## Implementation Architecture
@@ -471,12 +408,11 @@ The inheritance analysis system is composed of specialized modules:
    - Extended family analysis
    ↓
 4. Segregation Checking
-   - Calculate segregation scores
-   - Validate Mendelian inheritance
+   - Evaluate candidate patterns across family members
+   - Populate `segregationStatus`
    ↓
 5. Pattern Prioritization
-   - Rank by evidence strength
-   - Apply confidence scores
+   - Select `prioritizedPattern` from `possiblePatterns`
    ↓
 6. Compound Het Analysis
    - Group by gene
@@ -502,56 +438,36 @@ Map<variantKey, Map<sampleId, genotype>>
 ```javascript
 Map<sampleId, {
   familyId: string,
-  paternalId: string,
-  maternalId: string,
-  sex: string,        // "1" (male), "2" (female), "0" (unknown)
-  phenotype: string   // "1" (unaffected), "2" (affected), "0" (unknown)
+  fatherId: string,
+  motherId: string,
+  sex: number | string,            // 1 (male), 2 (female), 0 (unknown)
+  affectedStatus: number | string  // 1 (unaffected), 2 (affected), 0 (unknown)
 }>
 ```
 
-#### Pattern Result
+#### `InheritanceResult`
 
 ```javascript
 {
-  patterns: ["autosomal_recessive", "compound_heterozygous"],
-  confidence: "high",
-  segregation: {
-    score: 0.95,
-    category: "high",
-    details: { /* segregation metrics */ }
+  prioritizedPattern: "compound_heterozygous",
+  possiblePatterns: ["autosomal_dominant", "compound_heterozygous"],
+  segregationStatus: {
+    autosomal_dominant: "incomplete_penetrance",
+    compound_heterozygous: "consistent"
   },
-  priorityScore: 0.85
+  compHetDetails: { /* optional compound het partner details */ }
 }
 ```
 
-## Advanced Features
+## Operational Notes
 
-### Custom Pattern Definitions
+### Full-File Mode Requirement
 
-Future versions will support custom inheritance pattern definitions for:
+Inheritance analysis requires full-file VCF processing and cannot be combined with
+`--stream`. Gene-level compound heterozygous detection needs all variants for a gene across
+the family before prioritizing patterns.
 
-- Disease-specific inheritance models
-- Population-specific patterns
-- Complex multi-gene interactions
-
-### Integration with Functional Annotation
-
-Inheritance analysis integrates with functional annotation to prioritize variants:
-
-- **Functional Impact**: Consider variant consequence severity
-- **Gene Constraint**: Integrate gene constraint metrics
-- **Pathogenicity Scores**: Weight by computational pathogenicity predictions
-
-### Performance Optimization
-
-For large-scale analysis:
-
-- **Parallel Processing**: Variants analyzed concurrently
-- **Memory Efficiency**: Streaming VCF processing
-- **Caching**: Pedigree relationships cached for reuse
-- **Early Termination**: Skip analysis for obvious non-pathogenic variants
-
-## Troubleshooting
+### Troubleshooting
 
 ### Common Issues
 
@@ -559,7 +475,7 @@ For large-scale analysis:
 
 - Check sample naming consistency between VCF and PED files
 - Verify family relationships in PED file
-- Ensure genotype quality is sufficient
+- Confirm `GT` calls are present (not `./.`) for the index and informative relatives
 
 **Inconsistent Patterns**
 
@@ -567,11 +483,10 @@ For large-scale analysis:
 - Check for sample mix-ups or labeling errors
 - Consider incomplete penetrance or variable expressivity
 
-**Low Confidence Results**
+**Unexpected `de_novo` Calls**
 
-- Increase family size if possible
-- Improve genotype quality through better sequencing
-- Validate relationships with independent methods
+- Inspect `GQ`, `DP`, and `AD` in the source VCF (these `FORMAT` fields are not filtered in Wave 1)
+- Check for low parental depth or parental mosaicism
 
 ### Debug Mode
 
@@ -590,8 +505,7 @@ Debug output includes:
 
 - Genotype extraction details
 - Family relationship parsing
-- Pattern matching logic
-- Confidence calculation steps
+- Pattern deduction and prioritization details
 
 ## Best Practices
 

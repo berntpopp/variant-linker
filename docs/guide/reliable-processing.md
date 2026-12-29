@@ -1,6 +1,6 @@
 # Reliable processing and local development
 
-Use Node.js 22.14 or newer. For a checkout, install the committed dependencies with
+Use Node.js `>=22.14.0`. For a checkout, install the committed dependencies with
 `npm ci` and `npm --prefix docs ci`. Run `npm run verify` before opening a pull
 request. It checks strict lint, formatting, checked JavaScript types, the 649-line
 limit, offline tests with at least 81% coverage on all four metrics, the browser
@@ -20,15 +20,21 @@ individual and total wall times. A failed static gate prevents downstream work.
 
 Standard input accepts one variant per line. CSV/TSV streams use a fixed column
 layout across chunks, including empty or differently annotated chunks. JSON and
-SCHEMA streams are newline-delimited JSON: one compact document per chunk.
+SCHEMA streams are newline-delimited JSON: one compact document per chunk. For
+complete non-streaming CLI runs, `--compact-json` (`-cj`) emits single-line
+JSON/SCHEMA without indentation.
 SCHEMA adds a versioned JSON-LD Dataset envelope and validates the annotation payload.
 An unsuccessful input makes the CLI exit with a nonzero status even if other inputs
 produced usable output. Diagnostic messages go to stderr.
 
-For bounded VCF processing, use:
+For bounded VCF processing (plain `.vcf` or transparently decompressed `.vcf.gz` / BGZF
+input with BGZF EOF truncation verification), use:
 
 ```sh
-variant-linker --vcf-input input.vcf --stream --chunk-size 100 --output VCF --save annotated.vcf
+variant-linker --vcf-input input.vcf.gz --stream --chunk-size 200 --output VCF --save annotated.vcf
+
+# Opt-in higher-throughput recipe (2 concurrent 200-variant VEP POST batches) + bgzip output
+variant-linker --vcf-input input.vcf.gz --stream --chunk-size 400 --api-concurrency 2 --output VCF | bgzip > annotated.vcf.gz
 ```
 
 The iterator retains at most one chunk plus the current original record. A

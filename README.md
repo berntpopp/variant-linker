@@ -19,10 +19,10 @@ examples, with the Node-only filesystem features identified explicitly.
 
 ### Installation
 
-Requires Node.js 22.14 or later. Install the CLI with
-`npm install --global variant-linker`, or the library with `npm install variant-linker`.
-The APIs documented in this checkout target 4.0.0; until that release is published,
-build this checkout to use the new in-memory parsers and browser helpers.
+Requires Node.js >=22.14.0. Install the CLI with
+`npm install --global variant-linker`, or the library with `npm install variant-linker`
+(`v4.2.0+` is published on npm, including in-memory parsers, browser helpers, native
+ESM named imports, and bundled TypeScript types).
 For development from source:
 
 ```bash
@@ -80,7 +80,7 @@ variant-linker --variant "rs6025" --proxy http://user:pass@proxy.company.com:808
 - 📊 **VEP Annotations** - Comprehensive variant effect predictions including CNV-specific annotations
 - 🧬 **Genome Assembly Liftover** - Transparent hg19→hg38 coordinate conversion
 - 👨‍👩‍👧‍👦 **Family Analysis** - Inheritance pattern detection from PED files
-- 🗂️ **VCF Support** - Full VCF input/output with header preservation
+- 🗂️ **VCF Support** - Full VCF and transparent `.vcf.gz`/BGZF input with header preservation
 - ⚡ **Batch Processing** - Efficient handling of large variant datasets
 - 🌊 **Streaming Support** - Memory-efficient stdin processing for pipeline integration
 - 🎯 **Custom Scoring** - Configurable variant prioritization models
@@ -106,7 +106,9 @@ async function main() {
 main().catch(console.error);
 ```
 
-ESM applications can use `import VariantLinker from 'variant-linker'`. Websites
+ESM applications can use native named imports (`import { analyzeVariant } from 'variant-linker'`)
+or the default import (`import VariantLinker from 'variant-linker'`), with bundled TypeScript
+declarations (`src/index.d.ts`). Websites
 can serve `dist/variant-linker.bundle.js`, which exposes `globalThis.VariantLinker`.
 Public in-memory parsers include `parseVcfText`, `parsePedigreeText`,
 `parseBedText`, `parseGeneListText`, `parseJsonGenesData`, and `buildFeatures`.
@@ -137,8 +139,10 @@ Use Node.js >=22.14. `npm run verify` runs the local and CI gates, including str
 lint/types/formatting, files below 650 lines, offline tests and >=81% coverage.
 [AGENTS.md](AGENTS.md) defines the shared agent development contract.
 
-For large VCFs, use `--stream --chunk-size 100`; inheritance requires full-file mode.
-JSON/SCHEMA streams emit one compact JSON document per chunk. `--spreadsheet-safe`
+For large VCFs (including `.vcf.gz`/BGZF), use `--stream --chunk-size 200` (or the opt-in
+`--chunk-size 400 --api-concurrency 2` recipe for higher throughput); inheritance requires full-file mode.
+JSON/SCHEMA streams emit one compact JSON document per chunk, and `--compact-json` (`-cj`) emits
+compact single-line JSON/SCHEMA in full-file CLI runs. `--spreadsheet-safe`
 protects CSV/TSV text cells for spreadsheet import. Scoring formulas and conditions use a **restricted expression language** with
 explicitly allowed operators and functions; arbitrary JavaScript is rejected.
 See [reliable processing](docs/guide/reliable-processing.md) for output, cache,

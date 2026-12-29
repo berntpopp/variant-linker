@@ -332,24 +332,33 @@ rs6025,rs6025,F5,0.89,15.2
 
 ### JSON Output
 
-Scores are added to the annotation object:
+Annotation-level scores are added as flat properties directly on each annotation object in
+`annotationData`, and transcript-level scores are added as flat properties directly on each
+object inside `transcript_consequences` (there is no `.scores` wrapper object):
 
 ```json
 {
-  "scores": {
-    "nephro_variant_score": 0.89,
-    "pathogenicity_score": 15.2
-  }
+  "annotationData": [
+    {
+      "input": "rs6025",
+      "nephro_variant_score": 0.89,
+      "pathogenicity_score": 15.2,
+      "transcript_consequences": [
+        {
+          "gene_symbol": "F5",
+          "transcript_score": 0.75
+        }
+      ]
+    }
+  ]
 }
 ```
 
 ### VCF Output
 
-Scores are included in the `VL_CSQ` INFO field:
-
-```
-VL_CSQ=T|missense_variant|MODERATE|F5|...|nephro_variant_score=0.89
-```
+Custom scoring fields are **not** appended to the VCF `VL_CSQ` INFO field. `VL_CSQ` uses a
+fixed 16-field VEP-style consequence schema (`Allele` through `PolyPhen`) with no score
+fields. Use `JSON`, `CSV`, or `TSV` output when exporting custom score values.
 
 ## Best Practices
 
@@ -520,14 +529,21 @@ variant-linker \
 
 ### Filtering
 
-Use scores in filtering criteria:
+Use scores directly in `--filter` or with `jq` on the flat annotation properties:
 
 ```bash
-# Filter by score threshold (requires post-processing)
+# Filter directly with --filter
 variant-linker \
   --variants-file variants.txt \
   --scoring_config_path scoring/nephro_variant_score/ \
-  --output JSON | jq '.[] | select(.scores.nephro_variant_score > 0.8)'
+  --filter '{"nephro_variant_score":{"gt":0.8}}' \
+  --output JSON
+
+# Or filter JSON output with jq (flat property on each annotationData entry)
+variant-linker \
+  --variants-file variants.txt \
+  --scoring_config_path scoring/nephro_variant_score/ \
+  --output JSON | jq '.annotationData[] | select((.nephro_variant_score // -1) > 0.8)'
 ```
 
 ## Performance Considerations

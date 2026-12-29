@@ -6,18 +6,23 @@ Variant-Linker provides comprehensive support for VCF (Variant Call Format) and 
 
 ### VCF Input Processing
 
-Variant-Linker can read standard VCF files and process variants while preserving important metadata:
+Variant-Linker can read plain, gzipped, and BGZF-compressed VCF files (`.vcf` and `.vcf.gz`)
+transparently while preserving important metadata:
 
 ```bash
-# Process VCF file
-variant-linker --vcf-input sample.vcf --output JSON
+# Process plain or BGZF/gzipped VCF file
+variant-linker --vcf-input sample.vcf.gz --output JSON
 
 # Process VCF with inheritance analysis
-variant-linker --vcf-input family.vcf --ped family.ped --calculate-inheritance --output VCF
+variant-linker --vcf-input family.vcf.gz --ped family.ped --calculate-inheritance --output VCF
+
+# Pipe annotated VCF to bgzip for tabix-compatible compressed output
+variant-linker --vcf-input sample.vcf.gz --stream --output VCF | bgzip > annotated.vcf.gz
 ```
 
 #### VCF Input Features
 
+- **Transparent Decompression**: `.vcf.gz` and multi-member BGZF files are decompressed automatically, with BGZF EOF truncation verification
 - **Header Preservation**: Original VCF headers are maintained in output
 - **Multi-allelic Support**: Multi-allelic sites are automatically split and processed as separate variants
 - **Sample Information**: Sample genotype data is preserved for inheritance analysis
@@ -185,11 +190,17 @@ variant-linker \
 
 ### Output with Inheritance Information
 
-When inheritance analysis is enabled, the output includes additional fields:
+When inheritance analysis is enabled, each JSON annotation includes a
+`deducedInheritancePattern` object (`InheritanceResult`) with:
 
-- **deducedInheritancePattern**: Possible inheritance patterns
-- **confidence**: Confidence level in pattern deduction
-- **patternDetails**: Additional inheritance-specific information
+- **`prioritizedPattern`**: Selected highest-priority inheritance pattern
+- **`possiblePatterns`**: Array of all compatible candidate inheritance patterns
+- **`segregationStatus`**: Map of candidate pattern names to segregation status strings
+- **`compHetDetails` / `compHetByGene`** (optional): Compound heterozygous partner details when applicable
+
+Note that Wave 1 inheritance analysis evaluates `GT` genotypes only; VCF `FORMAT` quality
+metrics (`GQ`, `DP`, `AD`) are not evaluated. See
+[Inheritance Pattern Analysis](./inheritance-analysis.md) for details.
 
 ## File Format Validation
 

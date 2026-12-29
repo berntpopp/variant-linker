@@ -1,9 +1,10 @@
 # JavaScript API
 
-This reference describes 4.0.0. After publication, install with
-`npm install variant-linker@4.0.0` (Node.js 22.14+). The package entry is
-CommonJS; Node ESM and compatible bundlers can use its default import. The separate
-UMD bundle exposes `globalThis.VariantLinker` in browsers. See the
+This reference describes `v4.2.0+`. Install with `npm install variant-linker`
+(Node.js `>=22.14.0`). The package entry is CommonJS with static named exports,
+so Node ESM and TypeScript consumers can use either native named imports or the
+default import, with bundled TypeScript declarations (`src/index.d.ts`). The
+separate UMD bundle exposes `globalThis.VariantLinker` in browsers. See the
 [browser and package guide](../guide/browser-and-package.md) for the capability
 matrix and complete VCF, pedigree, feature and scoring integration.
 
@@ -24,28 +25,29 @@ async function main() {
 main().catch(console.error);
 ```
 
-For ESM, use `import VariantLinker from 'variant-linker';` and call
-`VariantLinker.analyzeVariant(...)`. Analysis sends supplied identifiers or
-coordinates to Ensembl or the explicitly selected annotation service.
+For ESM or TypeScript, use native named imports (`import { analyzeVariant } from 'variant-linker';`)
+or the default import (`import VariantLinker from 'variant-linker';`). Analysis sends
+supplied identifiers or coordinates to Ensembl or the explicitly selected annotation service.
 
-| Parameter                                               | Meaning                                                                                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `variant` / `variants`                                  | One string or an array; use one input source. Supports rsID, HGVS, VCF-style coordinates, and `chrom:start-end:DEL`, `DUP` or `CNV`. |
-| `assembly`                                              | `hg38` (default), `hg19`, or validated `hg19tohg38` coordinate liftover.                                                             |
-| `vepOptions`, `recoderOptions`                          | Upstream query option objects.                                                                                                       |
-| `output`                                                | `JSON` (default), `SCHEMA`, `CSV`, `TSV`, or `VCF`.                                                                                  |
-| `filter`                                                | JSON-encoded filter string, matching CLI `--filter` syntax.                                                                          |
-| `pickOutput`                                            | Selected transcript output; combine with `vepOptions: { flag_pick: '1' }`.                                                           |
-| `scoringConfig`                                         | Parsed in-memory scoring configuration.                                                                                              |
-| `scoringConfigPath`                                     | Node-only scoring directory; use `scoringConfig` in browsers.                                                                        |
-| `features`                                              | Prepared interval trees and gene sets from `buildFeatures`.                                                                          |
-| `pedigreeData`, `calculateInheritance`, `sampleMap`     | Parsed pedigree Map, inference switch, and optional `{ index, mother, father }` sample IDs. Requires VCF sample genotypes.           |
-| `vcfInput`, `vcfRecordMap`, `vcfHeaderLines`, `samples` | Parsed VCF context. `vcfInput: true` does not read a file.                                                                           |
-| `cache`                                                 | Request caching; memory works in browsers, persistent storage requires Node.                                                         |
-| `requestOptions`                                        | Endpoint, budgets, cancellation and POST concurrency.                                                                                |
-| `proxyConfig`                                           | Node proxy `{ host, port, protocol, auth?: { username, password } }`.                                                                |
-| `spreadsheetSafe`                                       | Protect CSV/TSV text cells for spreadsheet import.                                                                                   |
-| `columnConfig`                                          | Explicit ordered CSV/TSV column definitions.                                                                                         |
+| Parameter                                               | Meaning                                                                                                                                                           |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `variant` / `variants`                                  | One string or an array; use one input source. Supports rsID, HGVS, VCF-style coordinates, and `chrom:start-end:DEL`, `DUP` or `CNV`.                              |
+| `assembly`                                              | `hg38` (default), `hg19`, or validated `hg19tohg38` coordinate liftover.                                                                                          |
+| `vepOptions`, `recoderOptions`                          | Upstream query option objects.                                                                                                                                    |
+| `output`                                                | `JSON` (default), `SCHEMA`, `CSV`, `TSV`, or `VCF`.                                                                                                               |
+| `filter`                                                | JSON-encoded filter string, matching CLI `--filter` syntax.                                                                                                       |
+| `pickOutput`                                            | Retain only the VEP-picked consequence; pass `vepOptions: { flag_pick: '1' }` in the library API (the CLI `--pick-output` flag sets `flag_pick=1` automatically). |
+| `scoringConfig`                                         | Parsed in-memory scoring configuration.                                                                                                                           |
+| `scoringConfigPath`                                     | Node-only scoring directory; use `scoringConfig` in browsers.                                                                                                     |
+| `features`                                              | Prepared interval trees and gene sets from `buildFeatures`.                                                                                                       |
+| `pedigreeData`, `calculateInheritance`, `sampleMap`     | Parsed pedigree Map, inference switch, and optional `{ index, mother, father }` sample IDs. Requires VCF sample genotypes.                                        |
+| `vcfInput`, `vcfRecordMap`, `vcfHeaderLines`, `samples` | Parsed VCF context. `vcfInput: true` does not read a file.                                                                                                        |
+| `cache`                                                 | Request caching; memory works in browsers, persistent storage requires Node.                                                                                      |
+| `requestOptions`                                        | Endpoint, budgets, cancellation and POST concurrency.                                                                                                             |
+| `proxyConfig`                                           | Node proxy `{ host, port, protocol, auth?: { username, password } }`.                                                                                             |
+| `spreadsheetSafe`                                       | Protect CSV/TSV text cells for spreadsheet import.                                                                                                                |
+| `compactJson`                                           | Emit compact single-line JSON/SCHEMA when calling `filterAndFormatResults` (or via CLI `--compact-json`); `analyzeVariant` returns JS objects for `JSON`.         |
+| `columnConfig`                                          | Explicit ordered CSV/TSV column definitions.                                                                                                                      |
 
 `assembly` also accepts `GRCh37` and `GRCh38`; these names and `hg19`/`hg38` ignore case.
 Any other name, such as `b37` or `GRCh37.p13`, throws instead of falling back to `hg38`.
@@ -56,8 +58,9 @@ The same names apply to `requestOptions.assembly`, which does not accept `hg19to
 `JSON` returns an object with `annotationData` and `meta`, plus optional Recoder,
 VCF and pedigree context. `SCHEMA` returns a validated JSON-LD Dataset object.
 `CSV`, `TSV` and `VCF` return formatted strings. Serialize object outputs with
-`JSON.stringify`. `isStreaming` is an internal CLI formatting contract, not an
-async iterator API.
+`JSON.stringify` (`compactJson` applies to CLI `--compact-json` and
+`filterAndFormatResults`, not to the object returned by `analyzeVariant`).
+`isStreaming` is an internal CLI formatting contract, not an async iterator API.
 
 One input can produce several annotations. A multi-allelic rsID, or a protein HGVS
 notation that several DNA changes explain, returns one annotation per allele, all

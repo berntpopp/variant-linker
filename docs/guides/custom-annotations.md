@@ -17,8 +17,12 @@ All custom annotations appear in the `user_feature_overlap` field (JSON) or `Use
 ## Quick Start
 
 ```bash
-# Annotate with a BED file containing regulatory regions
-variant-linker --variant "rs6025" --bed-file regulatory_regions.bed --output CSV
+# Annotate with a plain or gzipped BED file containing regulatory regions
+variant-linker --variant "rs6025" --bed-file regulatory_regions.bed.gz --output CSV
+
+# Retain only variants overlapping BED regions via --filter
+variant-linker --vcf-input variants.vcf.gz --bed-file regulatory_regions.bed.gz \
+  --filter '{"user_feature_overlap.*.type":{"eq":"region"}}' --output JSON
 
 # Filter variants by a cancer gene list
 variant-linker --vcf-input variants.vcf --gene-list cancer_genes.txt --output JSON
@@ -71,10 +75,23 @@ chrX	10000	11000	regulatory_AR	900	+
 
 **Features:**
 
+- Transparent `.bed.gz` / gzip decompression (as well as gzipped gene-list and JSON feature files)
 - Header lines (`#`, `track`, `browser`) are automatically skipped
 - Empty lines and comments are ignored
 - Invalid coordinates are skipped with warnings
 - Chromosome names are normalized (chr prefix removed)
+
+#### Converting GFF3/GTF Regions to BED
+
+GFF3 and GTF use **1-based inclusive** `[start, end]` coordinates, whereas BED uses
+**0-based half-open** `[start - 1, end)`. Subtract `1` from the start coordinate when
+converting GFF3/GTF features to BED so splice sites and region boundaries do not shift by
+1 bp:
+
+```bash
+# Convert GFF3/GTF exons to 4-column BED (start - 1)
+awk -F'\t' 'BEGIN { OFS="\t" } !/^#/ && $3=="exon" { print $1, $4 - 1, $5, $3 }' annotations.gff3 > exons.bed
+```
 
 ### Gene List Files (`--gene-list` / `-gl`)
 
@@ -238,7 +255,22 @@ rs80357906,17:43094692-43094692(1),BRCA1,"region:BRCA1_promoter(regulatory_regio
 
 ### VCF Output
 
-Custom annotations are included in the `VL_CSQ` INFO field following the same format as CSV output.
+Custom annotations are exported in JSON (`user_feature_overlap`) and CSV/TSV
+(`UserFeatureOverlap`). The VCF `VL_CSQ` INFO field uses a fixed 16-field VEP-style
+consequence schema and does not append custom feature overlaps.
+
+### Filtering by Feature Overlaps
+
+To keep only variants that overlap a BED region (without dropping compound-heterozygous
+partner variants prior to inheritance analysis), apply `--filter` on
+`user_feature_overlap`:
+
+```bash
+variant-linker --vcf-input sample.vcf.gz \
+  --bed-file targets.bed.gz \
+  --filter '{"user_feature_overlap.*.type":{"eq":"region"}}' \
+  --output JSON
+```
 
 ## Advanced Usage
 

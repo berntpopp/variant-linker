@@ -4,32 +4,33 @@ Variant-Linker provides a CLI, a CommonJS npm package, and a browser UMD bundle.
 The same `analyzeVariant` pipeline supports annotation, scoring, filtering,
 inheritance and custom features when supplied with the corresponding data.
 
-This guide describes the 4.0.0 API. Use `npm install variant-linker@4.0.0` after
-that release is published, or build this checkout while validating the release.
-Earlier npm releases do not include all the in-memory helpers below.
+This guide describes the `v4.2.0+` API (Node.js `>=22.14.0`). Install with
+`npm install variant-linker`. The package provides CommonJS exports, native
+Node ESM named imports, bundled TypeScript declarations (`src/index.d.ts`),
+and the prebuilt browser UMD bundle (`dist/variant-linker.bundle.js`).
 
 ## Capability matrix
 
-| Capability                                | CLI                                                | Node package                                     | Browser                                                |
-| ----------------------------------------- | -------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------ |
-| rsID, HGVS, coordinate and CNV annotation | `--variant`, `--variants`, files/stdin             | `analyzeVariant`                                 | `analyzeVariant`                                       |
-| Variant Recoder only                      | Integrated during identifier analysis              | `variantRecoder`, `variantRecoderPost`           | Same helpers                                           |
-| VEP only                                  | Coordinate/VCF input bypasses Recoder              | `vepRegionsAnnotation`, or parsed VCF analysis   | Same helpers                                           |
-| GRCh37/GRCh38 and validated liftover      | `--assembly`                                       | `assembly` option                                | Same option                                            |
-| VCF parsing and source preservation       | `--vcf-input`                                      | `readVariantsFromVcf` or `parseVcfText`          | `File.text()` then `parseVcfText`                      |
-| Bounded VCF file streaming                | `--stream --chunk-size`                            | `iterateVcfRecords`                              | Text parser materializes input; no filesystem iterator |
-| PED/trio inheritance                      | `--ped`, `--calculate-inheritance`, `--sample-map` | Parsed VCF plus `pedigreeData`/`sampleMap`       | Same in-memory inputs                                  |
-| BED, gene-list, JSON gene enrichment      | `--bed-file`, `--gene-list`, `--json-genes`        | `loadFeatures` or pure parsers + `buildFeatures` | Pure parsers + `buildFeatures`                         |
-| Configurable scoring                      | `--scoring_config_path`                            | `scoringConfig` or Node directory                | Parsed `scoringConfig` objects                         |
-| Filtering and picked transcripts          | `--filter`, `--pick-output`                        | `filter`, `pickOutput`                           | Same options                                           |
-| JSON, SCHEMA, CSV, TSV, VCF               | `--output`                                         | `output` object/string result                    | Same result; render or download a Blob                 |
-| Spreadsheet-safe cells                    | `--spreadsheet-safe`                               | `spreadsheetSafe`                                | Same option                                            |
-| Request budgets/concurrency               | CLI flags and JSON config                          | `requestOptions`                                 | Same options                                           |
-| Cancellation                              | Process termination                                | `requestOptions.signal`                          | AbortController, e.g. Cancel button                    |
-| Memory request cache                      | `--cache`                                          | `cache: true`                                    | `cache: true`                                          |
-| Persistent cache                          | Node configuration                                 | Node filesystem backend                          | Unavailable; no IndexedDB adapter                      |
-| HTTP proxy                                | Flags or environment                               | `proxyConfig` or environment                     | Deployment/CORS routing, not Node proxy settings       |
-| Filesystem output                         | `--output-file`, `--save`                          | Node output helpers                              | Application-controlled Blob download                   |
+| Capability                                | CLI                                                            | Node package                                                 | Browser                                                       |
+| ----------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------- |
+| rsID, HGVS, coordinate and CNV annotation | `--variant`, `--variants`, files/stdin                         | `analyzeVariant`                                             | `analyzeVariant`                                              |
+| Variant Recoder only                      | Integrated during identifier analysis                          | `variantRecoder`, `variantRecoderPost`                       | Same helpers                                                  |
+| VEP only                                  | Coordinate/VCF input bypasses Recoder                          | `vepRegionsAnnotation`, or parsed VCF analysis               | Same helpers                                                  |
+| GRCh37/GRCh38 and validated liftover      | `--assembly`                                                   | `assembly` option                                            | Same option                                                   |
+| VCF parsing and source preservation       | `--vcf-input` (`.vcf` or `.vcf.gz`/BGZF)                       | `readVariantsFromVcf` (`.vcf`/`.vcf.gz`) or `parseVcfText`   | `File.text()` then `parseVcfText` (uncompressed text)         |
+| Bounded VCF file streaming                | `--stream --chunk-size`                                        | `iterateVcfRecords` (`.vcf` or `.vcf.gz`/BGZF)               | Text parser materializes input; no filesystem iterator        |
+| PED/trio inheritance                      | `--ped`, `--calculate-inheritance`, `--sample-map`             | Parsed VCF plus `pedigreeData`/`sampleMap`                   | Same in-memory inputs                                         |
+| BED, gene-list, JSON gene enrichment      | `--bed-file` (`.bed`/`.bed.gz`), `--gene-list`, `--json-genes` | `loadFeatures` or pure parsers + `buildFeatures`             | Pure parsers + `buildFeatures`                                |
+| Configurable scoring                      | `--scoring_config_path`                                        | `scoringConfig` or Node directory                            | Parsed `scoringConfig` objects                                |
+| Filtering and picked transcripts          | `--filter`, `--pick-output`                                    | `filter`, `pickOutput`                                       | Same options                                                  |
+| JSON, SCHEMA, CSV, TSV, VCF               | `--output`                                                     | `output` object/string result                                | Same result; render or download a Blob                        |
+| Spreadsheet-safe cells & compact JSON     | `--spreadsheet-safe`, `--compact-json` (`-cj`)                 | `spreadsheetSafe`; `compactJson` in `filterAndFormatResults` | Same options (`analyzeVariant` returns JS objects for `JSON`) |
+| Request budgets/concurrency               | CLI flags and JSON config                                      | `requestOptions`                                             | Same options                                                  |
+| Cancellation                              | Process termination                                            | `requestOptions.signal`                                      | AbortController, e.g. Cancel button                           |
+| Memory request cache                      | `--cache`                                                      | `cache: true`                                                | `cache: true`                                                 |
+| Persistent cache                          | Node configuration                                             | Node filesystem backend                                      | Unavailable; no IndexedDB adapter                             |
+| HTTP proxy                                | Flags or environment                                           | `proxyConfig` or environment                                 | Deployment/CORS routing, not Node proxy settings              |
+| Filesystem output                         | `--output-file`, `--save`                                      | Node output helpers                                          | Application-controlled Blob download                          |
 
 The [CLI reference](../getting-started/cli-usage.md) lists every command option;
 the [API reference](../getting-started/api-usage.md) describes return values and
@@ -44,19 +45,25 @@ const VariantLinker = require('variant-linker');
 ```
 
 ```javascript
-// Node ESM or a bundler configured for CommonJS dependencies
-import VariantLinker from 'variant-linker';
+// Node ESM or TypeScript (native named imports + bundled types in src/index.d.ts)
+import { analyzeVariant, parseVcfText } from 'variant-linker';
 
-const result = await VariantLinker.analyzeVariant({
+const result = await analyzeVariant({
   variant: 'rs6025',
   output: 'JSON',
 });
 ```
 
-The npm entry is CommonJS, not a native browser ESM module. A browser bundler must
-handle CommonJS and exclude Node-only modules. The repository's webpack setup
-uses `fs`, `path`, `crypto`, `os` and `readline` fallbacks set to `false`. Reuse
-that configuration when building from source,
+```javascript
+// Default import also works in Node ESM and bundlers
+import VariantLinker from 'variant-linker';
+```
+
+The npm entry is CommonJS with static named exports (supported by Node's native ESM
+loader) and ships self-contained TypeScript declarations via `"types": "src/index.d.ts"`.
+A browser bundler must handle CommonJS and exclude Node-only modules. The repository's
+webpack setup uses `fs`, `path`, `crypto`, `os`, `readline`, `zlib` and `stream`
+fallbacks set to `false`. Reuse that configuration when building from source,
 or use the ready-made UMD bundle to avoid application bundler differences.
 
 Copy `node_modules/variant-linker/dist/variant-linker.bundle.js` to your site's
@@ -172,8 +179,14 @@ const filter = JSON.stringify({
 ```
 
 Supported operators are `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in` and `nin`.
-Use `pickOutput: true` with `vepOptions: { flag_pick: '1' }` for picked transcripts.
+For BED region overlap filtering, use
+`{"user_feature_overlap.*.type": {"eq": "region"}}`.
+Use `pickOutput: true` with `vepOptions: { flag_pick: '1' }` for picked transcripts
+(the CLI `--pick-output` flag sets `flag_pick=1` automatically).
 For CSV/TSV spreadsheet downloads, pass `spreadsheetSafe: true`.
+For compact single-line JSON output in `filterAndFormatResults` (or CLI `--compact-json`),
+pass `compactJson: true`; `analyzeVariant` returns JavaScript objects for `JSON`, which
+you can serialize with `JSON.stringify(result)`.
 
 A browser can serialize JSON into a Blob without calling Node output helpers:
 
