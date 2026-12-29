@@ -15,7 +15,7 @@ function numericHeader(value) {
 }
 
 /** Shared admission control for all endpoint requests/retries on one origin.
- * The default permits 10 starts/sec, below Ensembl's documented ~15/sec average.
+ * Default pacing comes from config/apiConfig.json (requests.minIntervalMs), staying below Ensembl's documented ~15/sec average.
  * Server headers adjust pacing above the floor and can extend cooldown. This is per process;
  * other applications sharing the same public IP still consume the server quota.
  * @param {{minIntervalMs?: number}} [options]
