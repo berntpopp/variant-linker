@@ -82,6 +82,12 @@ export interface FeatureOverlap {
   gene_source_type?: string;
 }
 
+export interface TranscriptFallback {
+  originalVariant: string;
+  fallbackVariant: string;
+  reason: string;
+}
+
 export interface Annotation {
   [key: string]: unknown;
   variantKey?: string;
@@ -104,6 +110,7 @@ export interface Annotation {
   gene_symbol?: string;
   deducedInheritancePattern?: InheritanceResult | string;
   user_feature_overlap?: FeatureOverlap[];
+  transcriptVersionFallback?: TranscriptFallback;
   /**
    * Set when the input produced no usable annotation, for example when the VEP endpoint
    * returned nothing for it ("No annotation returned for this input"). Such an entry still
@@ -144,8 +151,13 @@ export interface GeneSource {
   type: string;
 }
 
+export interface IntervalTree<T> {
+  insert(low: number | bigint, high: number | bigint, data: T): boolean;
+  search(low: number | bigint, high: number | bigint): T[];
+}
+
 export interface Features {
-  featuresByChrom: Record<string, import('node-interval-tree').default<RegionPayload>>;
+  featuresByChrom: Record<string, IntervalTree<RegionPayload>>;
   geneSets: Map<string, GeneSource[]>;
 }
 

@@ -1,18 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 const { parseArguments } = require('./cli/arguments');
-const defaults = require('../config/cliDefaults.json');
-const {
-  readConfigFile,
-  mergeParams,
-  enableDebugging,
-  validateParams,
-  handleError,
-} = require('./cli/helpers');
-const { parseProxyConfig } = require('./apiHelper');
-const { processStream } = require('./cli/stream');
-const { processFileBased } = require('./cli/file');
-const { processVcfStream } = require('./cli/vcfStream');
+
 async function main() {
   const argv = parseArguments(process.argv.slice(2));
   if (argv.help || argv.version) return;
@@ -27,6 +16,9 @@ async function main() {
     if (details.build.length) console.log('Build Metadata: ' + details.build.join('.'));
     return;
   }
+  const defaults = require('../config/cliDefaults.json');
+  const { readConfigFile, mergeParams, enableDebugging, validateParams } = require('./cli/helpers');
+  const { parseProxyConfig } = require('./apiHelper');
   const configParams = readConfigFile(argv.config);
   const explicitAssembly = argv.assembly ?? configParams.assembly;
   const params = mergeParams(configParams, argv);
@@ -52,14 +44,15 @@ async function main() {
       !params.vcfInput &&
       !process.stdin.isTTY;
     validateParams(params);
-    if (params.stream) await processVcfStream(params);
-    else if (params.isStreaming) await processStream(params);
-    else await processFileBased(params);
+    if (params.stream) await require('./cli/vcfStream').processVcfStream(params);
+    else if (params.isStreaming) await require('./cli/stream').processStream(params);
+    else await require('./cli/file').processFileBased(params);
   } finally {
     if (closeDebugLog) await closeDebugLog();
   }
 }
 main().catch((error) => {
+  const { handleError } = require('./cli/helpers');
   handleError(error);
   process.exitCode = 1;
 });

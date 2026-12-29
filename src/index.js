@@ -19,7 +19,12 @@ const vepRegionsAnnotation = require('./vepRegionsAnnotation');
 const { convertVcfToEnsemblFormat } = require('./convertVcfToEnsemblFormat');
 // Scoring exports readScoringConfigFromFiles, parseScoringConfig, and applyScoring
 const scoring = require('./scoring');
-const variantLinkerProcessor = require('./variantLinkerProcessor');
+const {
+  processVariantLinking,
+  filterAndFormatResults,
+  outputResults,
+  jsonApiFilter,
+} = require('./variantLinkerProcessor');
 const apiHelper = require('./apiHelper');
 const cache = require('./cache');
 const configHelper = require('./configHelper');
@@ -37,7 +42,7 @@ const { formatAnnotationsToVcf } = require('./vcfFormatter');
 const { annotateOverlaps } = require('./featureAnnotator');
 const inheritance = require('./inheritance');
 
-const exportsObj = {
+module.exports = {
   // Core analysis functions
   analyzeVariant,
   detectInputFormat,
@@ -70,10 +75,10 @@ const exportsObj = {
   scoring,
 
   // Variant linker processing functions
-  processVariantLinking: variantLinkerProcessor.processVariantLinking,
-  filterAndFormatResults: variantLinkerProcessor.filterAndFormatResults,
-  outputResults: variantLinkerProcessor.outputResults,
-  jsonApiFilter: variantLinkerProcessor.jsonApiFilter,
+  processVariantLinking,
+  filterAndFormatResults,
+  outputResults,
+  jsonApiFilter,
 
   // Other helper modules
   apiHelper,
@@ -82,5 +87,4 @@ const exportsObj = {
   schemaMapper,
 };
 
-module.exports = exportsObj;
-module.exports.default = exportsObj;
+module.exports.default = module.exports;

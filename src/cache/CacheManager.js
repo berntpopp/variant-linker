@@ -71,7 +71,7 @@ class CacheManager {
     });
     /** @type {PersistentCache | null} */
     this.persistentCache = null;
-    if (config.persistent?.enabled) {
+    if (config.persistent?.enabled && typeof PersistentCache === 'function') {
       try {
         const persistent = new PersistentCache(config.persistent);
         if (!persistent.disabled) this.persistentCache = persistent;

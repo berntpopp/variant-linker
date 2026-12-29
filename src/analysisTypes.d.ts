@@ -1,6 +1,65 @@
-import type { Annotation, Features, FeatureParams, Pedigree, SampleMap } from './dataTypes';
-import type { ProxyConfig, RequestOptions } from './apiHelper';
-import type { VcfEntry } from './vcfReader';
+import type {
+  Annotation,
+  Features,
+  FeatureParams,
+  OriginalVcfRecord,
+  Pedigree,
+  PedigreeMember,
+  SampleMap,
+  TranscriptFallback,
+} from './dataTypes';
+
+export type { TranscriptFallback };
+
+export interface AbortSignalLike {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  onabort: ((...args: any[]) => any) | null;
+  throwIfAborted(): void;
+  addEventListener(type: string, listener: any, options?: any): void;
+  removeEventListener(type: string, listener: any, options?: any): void;
+  dispatchEvent(event: any): boolean;
+}
+
+export interface RequestOptions {
+  baseUrl?: string;
+  assembly?: string;
+  timeout?: number;
+  timeoutMs?: number;
+  deadlineMs?: number;
+  signal?: AbortSignalLike;
+  maxRetries?: number;
+  maxTimeoutRetries?: number;
+  maxResponseBytes?: number;
+  maxRetryDelayMs?: number;
+  postConcurrency?: number;
+}
+
+export interface ProxyConfig {
+  protocol?: string;
+  host: string;
+  port: number;
+  auth?: {
+    username: string;
+    password: string;
+  };
+}
+
+export interface VcfEntry {
+  key: string;
+  chrom: string;
+  pos: number;
+  ref: string;
+  alt: string;
+  altIndex: number;
+  originalRecordId: string;
+  originalLine: string;
+  originalRecord: OriginalVcfRecord & { FORMAT?: string };
+  genotypes: Map<string, string>;
+  originalGenotypes: Map<string, string>;
+  records?: VcfEntry[];
+  passthrough?: boolean;
+}
 
 export interface Mapping {
   target?: string;
@@ -64,16 +123,12 @@ export interface AnalysisParams extends FeatureParams {
   compactJson?: boolean;
   jsonPieces?: boolean;
 }
-export interface TranscriptFallback {
-  originalVariant: string;
-  fallbackVariant: string;
-  reason: string;
-}
 export interface ProcessingResult {
   annotationData: Annotation[];
   inputFormat?: string;
   variantData?: unknown;
   transcriptVersionFallback?: TranscriptFallback;
+  transcriptVersionFallbacks?: TranscriptFallback[];
 }
 export interface Metadata {
   input: string | string[];
@@ -88,12 +143,13 @@ export interface Metadata {
   inheritanceCalculated: boolean;
   liftoverMeta?: Record<string, LiftoverMeta>;
   transcriptVersionFallback?: TranscriptFallback;
+  transcriptVersionFallbacks?: TranscriptFallback[];
 }
 export interface AnalysisResult extends ProcessingResult {
   meta: Metadata;
   vcfRecordMap?: Map<string, VcfEntry>;
   vcfHeaderLines?: string[];
-  pedigreeData?: Record<string, import('./dataTypes').PedigreeMember>;
+  pedigreeData?: Record<string, PedigreeMember>;
 }
 export interface CliParams extends Omit<AnalysisParams, 'variants' | 'sampleMap'> {
   apiBaseUrl?: string;
@@ -126,5 +182,5 @@ export interface StreamParams extends Omit<CliParams, 'variants' | 'sampleMap'> 
   isStreaming: true;
   streamState: { failed: number };
   columnConfig: Column[];
-  destination?: import('stream').Writable;
+  destination?: any;
 }

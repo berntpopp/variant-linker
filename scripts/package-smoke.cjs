@@ -2,8 +2,10 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 
 async function smoke() {
@@ -56,11 +58,19 @@ async function smoke() {
     },
   };
   context.window = context;
-  vm.runInNewContext(
-    fs.readFileSync(path.join(root, 'dist/variant-linker.bundle.js'), 'utf8'),
-    context,
-    { timeout: 10000, filename: 'variant-linker.bundle.js' }
+  const bundleText = fs.readFileSync(path.join(root, 'dist/variant-linker.bundle.js'), 'utf8');
+  assert.equal(
+    bundleText.includes('entries-v1'),
+    false,
+    'Browser bundle must not include Node-only PersistentCache (entries-v1)'
   );
+  const vmContext = vm.createContext(context, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+  vm.runInContext(bundleText, vmContext, {
+    timeout: 10000,
+    filename: 'variant-linker.bundle.js',
+  });
   assert.equal(typeof context.VariantLinker.analyzeVariant, 'function');
   const response = await context.VariantLinker.apiHelper.fetchApi('/audit-smoke', {}, false);
   assert.equal(response.fixture, true);
@@ -128,6 +138,83 @@ async function smoke() {
   const dataset = JSON.parse(browser.filterAndFormatResults(family, null, 'SCHEMA', {}));
   assert.equal(dataset['@type'], 'Dataset');
   assert.equal(dataset.annotationData.length, 1);
+  assert.throws(
+    () => browser.schemaMapper.validateSchemaOrgOutput({}),
+    /^Error: Schema\.org output validation failed: |^Schema\.org output validation failed: /
+  );
+
+  // Verify native ESM named exports match Object.keys(require('../src'))
+  const namedKeys = Object.keys(library).filter((key) => key !== 'default');
+  const entryUrl = pathToFileURL(path.join(root, 'src/index.js')).href;
+  const esmScript = [
+    `import pkg, { ${namedKeys.join(', ')} } from ${JSON.stringify(entryUrl)};`,
+    `const named = { ${namedKeys.join(', ')} };`,
+    `for (const key of ${JSON.stringify(namedKeys)}) {`,
+    '  if (named[key] !== pkg[key]) throw new Error(`ESM named export mismatch: ${key}`);',
+    '}',
+  ].join('\n');
+  const esmCheck = spawnSync(process.execPath, ['--input-type=module', '-e', esmScript], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  if (esmCheck.error) throw esmCheck.error;
+  assert.equal(esmCheck.status, 0, `ESM named import smoke failed: ${esmCheck.stderr}`);
+
+  // Verify consumer TypeScript compilation against src/index.d.ts with strict, skipLibCheck: false, types: []
+  const tsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-ts-smoke-'));
+  try {
+    const indexDtsPath = path.join(root, 'src/index.d.ts');
+    assert.ok(fs.existsSync(indexDtsPath), 'Missing src/index.d.ts');
+    const relImport = path.relative(tsDir, path.join(root, 'src/index')).replace(/\\/g, '/');
+    fs.writeFileSync(
+      path.join(tsDir, 'consumer.ts'),
+      [
+        `import { analyzeVariant, detectInputFormat, type AnalysisResult } from ${JSON.stringify(relImport)};`,
+        'export async function check(): Promise<[AnalysisResult, string, string]> {',
+        "  const fmt: string = detectInputFormat('1-100-A-C');",
+        "  const jsonRes: AnalysisResult = await analyzeVariant({ variant: '1-100-A-C' });",
+        "  const vcfRes: string = await analyzeVariant({ variant: '1-100-A-C', output: 'VCF' });",
+        '  return [jsonRes, vcfRes, fmt];',
+        '}',
+      ].join('\n')
+    );
+    fs.writeFileSync(
+      path.join(tsDir, 'tsconfig.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            noEmit: true,
+            strict: true,
+            skipLibCheck: false,
+            allowJs: false,
+            target: 'ES2022',
+            module: 'ESNext',
+            moduleResolution: 'Bundler',
+            types: [],
+            lib: ['ES2022'],
+          },
+          include: ['consumer.ts'],
+        },
+        null,
+        2
+      )
+    );
+    const tscBin = require.resolve('typescript/bin/tsc');
+    const tscRun = spawnSync(process.execPath, [tscBin, '-p', path.join(tsDir, 'tsconfig.json')], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    if (tscRun.error) throw tscRun.error;
+    assert.equal(
+      tscRun.status,
+      0,
+      `Consumer tsc smoke failed:\n${tscRun.stdout}\n${tscRun.stderr}`
+    );
+  } finally {
+    fs.rmSync(tsDir, { recursive: true, force: true });
+  }
 
   const npmCli = process.env.npm_execpath;
   if (!npmCli) throw new Error('Run this smoke through npm run test:package');
@@ -141,6 +228,7 @@ async function smoke() {
   const files = new Set(JSON.parse(pack.stdout)[0].files.map((file) => file.path));
   for (const required of [
     'src/index.js',
+    'src/index.d.ts',
     'src/main.js',
     'dist/variant-linker.bundle.js',
     'schema/variant_annotation.schema.json',
