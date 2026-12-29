@@ -354,9 +354,10 @@ describe('Core acquisition identity and accounting', () => {
   });
 
   it('records failed and errored liftover outcomes explicitly', async () => {
-    const transport = sinon.stub(axios, 'get');
-    transport.onFirstCall().resolves({ data: { mappings: [] } });
-    transport.onSecondCall().rejects(new Error('network unavailable'));
+    sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (url.includes('1:100-')) return { data: { mappings: [] } };
+      throw new Error('network unavailable');
+    });
     const result = await performLiftover(['1-100-A-C', '1-101-A-C']);
     assert.equal(result.liftoverMeta['1-100-A-C'].status, 'failed');
     assert.equal(result.liftoverMeta['1-101-A-C'].status, 'error');
