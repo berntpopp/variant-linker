@@ -162,7 +162,12 @@ async function fetchApi(
             : ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'ERR_NETWORK'].includes(
                 failure.code || ''
               ));
-        if (!retryable || attempt >= context.maxRetries || axios.isCancel(error)) throw error;
+        const isTimeout = !status && failure.code === 'ECONNABORTED';
+        const maxAttemptsForError =
+          isTimeout && context.maxTimeoutRetries !== undefined
+            ? Math.min(context.maxRetries, context.maxTimeoutRetries)
+            : context.maxRetries;
+        if (!retryable || attempt >= maxAttemptsForError || axios.isCancel(error)) throw error;
         const retryAfter = parseRetryAfter(headers['retry-after']);
         const rawBackoff = apiConfig.requests.retry.baseDelayMs * 2 ** attempt;
         const jitterRatio = apiConfig.requests.retry.jitterRatio ?? 0;

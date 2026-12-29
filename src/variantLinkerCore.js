@@ -22,99 +22,12 @@ const variantRecoderPost = require('./variantRecoderPost');
 const vepRegionsAnnotation = require('./vepRegionsAnnotation');
 const { applyScoring } = require('./scoring');
 const { mapOutputToSchemaOrg, validateSchemaOrgOutput } = require('./schemaMapper');
-const { filterAndFormatResults, jsonApiFilter } = require('./variantLinkerProcessor');
+const { applyFilters, filterAndFormatResults } = require('./variantLinkerProcessor');
 const { annotateOverlaps } = require('./featureAnnotator');
 
 const { alignResponses } = require('./core/responseMatching');
 const debug = require('debug')('variant-linker:core');
 const debugDetailed = require('debug')('variant-linker:detailed');
-
-/** Apply pick-output and JSON API criteria directly to an AnalysisResult without stringify/parse.
- * @param {import('./analysisTypes').AnalysisResult} results
- * @param {import('./variantLinkerProcessor').Filter} filterParam
- * @param {import('./analysisTypes').AnalysisParams} params
- * @returns {import('./analysisTypes').AnalysisResult}
- */
-function applyInMemoryFilters(results, filterParam, params) {
-  /** @type {import('./analysisTypes').AnalysisResult} */
-  let filtered = {
-    ...results,
-    meta: { ...results.meta, stepsPerformed: [...(results.meta?.stepsPerformed || [])] },
-    annotationData: (results.annotationData || []).map((annotation) => ({ ...annotation })),
-  };
-  if (params.pickOutput === true) {
-    const before = filtered.annotationData.reduce(
-      (sum, ann) => sum + (ann.transcript_consequences?.length || 0),
-      0
-    );
-    filtered.annotationData = filtered.annotationData.map((annotation) => {
-      const picked = annotation.transcript_consequences?.find((tc) => tc.pick === 1);
-      return { ...annotation, transcript_consequences: picked ? [picked] : [] };
-    });
-    const after = filtered.annotationData.reduce(
-      (sum, ann) => sum + (ann.transcript_consequences?.length || 0),
-      0
-    );
-    filtered.meta.stepsPerformed.push(
-      `Picked consequence filtering applied: ${before} total consequences reduced to ${after}.`
-    );
-  }
-  if (!filterParam) return filtered;
-  if (typeof filterParam === 'function') {
-    filtered = filterParam(filtered);
-    if (Array.isArray(results.annotationData)) {
-      const after = Array.isArray(filtered.annotationData) ? filtered.annotationData.length : 'N/A';
-      filtered.meta.stepsPerformed.push(
-        `Top-level filter applied: ${results.annotationData.length} annotations before, ${after} after filtering.`
-      );
-    }
-    return filtered;
-  }
-  if (typeof filterParam !== 'object' || Array.isArray(filterParam)) {
-    throw new Error('Filter parameter must be a function or a filter criteria object.');
-  }
-  /** @type {Record<string, Record<string, unknown>>} */
-  const topLevelCriteria = {};
-  /** @type {Record<string, Record<string, unknown>>} */
-  const transcriptCriteria = {};
-  for (const [key, value] of Object.entries(filterParam)) {
-    if (key.startsWith('transcript_consequences')) {
-      transcriptCriteria[key.replace(/^transcript_consequences\.(?:\*\.)?/, '')] = value;
-    } else {
-      topLevelCriteria[key] = value;
-    }
-  }
-  let topLevelFiltered = filtered.annotationData;
-  if (Object.keys(topLevelCriteria).length > 0) {
-    topLevelFiltered = jsonApiFilter(filtered.annotationData, topLevelCriteria);
-    filtered.meta.stepsPerformed.push(
-      `Top-level filter applied: ${results.annotationData.length} before, ${topLevelFiltered.length} after filtering.`
-    );
-  }
-  if (Object.keys(transcriptCriteria).length > 0) {
-    let totalBefore = 0;
-    let totalAfter = 0;
-    topLevelFiltered.forEach((annotation) => {
-      if (Array.isArray(annotation.transcript_consequences)) {
-        totalBefore += annotation.transcript_consequences.length;
-        annotation.transcript_consequences = jsonApiFilter(
-          annotation.transcript_consequences,
-          transcriptCriteria
-        );
-        totalAfter += annotation.transcript_consequences.length;
-      }
-    });
-    filtered.meta.stepsPerformed.push(
-      `Transcript consequences filter applied: ${totalBefore} consequences before filtering, ${totalAfter} after filtering.`
-    );
-    filtered.annotationData = topLevelFiltered.filter(
-      (annotation) => annotation.transcript_consequences?.length
-    );
-  } else {
-    filtered.annotationData = topLevelFiltered;
-  }
-  return filtered;
-}
 
 /** @param {import('./analysisTypes').AnalysisParams} params
  * @returns {Promise<import('./analysisTypes').AnalysisResult|string>} */
@@ -268,6 +181,7 @@ async function analyzeVariant(params) {
     if (typeof require === 'function') {
       const { readScoringConfigFromFiles } = require('./scoring');
       const scoringConfig = readScoringConfigFromFiles(params.scoringConfigPath);
+      params.scoringConfig = scoringConfig;
       result.annotationData = applyScoring(result.annotationData, scoringConfig);
       stepsPerformed.push('Applied scoring to annotation data (using scoringConfigPath).');
     } else {
@@ -461,7 +375,7 @@ async function analyzeVariant(params) {
     if (typeof formatted !== 'string') throw new Error('Expected complete formatted output');
     return formatted;
   } else if (['JSON', 'SCHEMA'].includes(outputFormat) && (filterParam || params.pickOutput)) {
-    finalOutput = applyInMemoryFilters(finalOutput, filterParam, params);
+    finalOutput = applyFilters(finalOutput, filterParam, params);
   }
 
   return finalOutput;

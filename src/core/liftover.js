@@ -79,6 +79,7 @@ async function performLiftover(
       const response = await liftOverCoordinates(region, cacheEnabled, requestOptions, proxyConfig);
       mapOutcomes.set(region, { response });
     } catch (error) {
+      requestOptions.signal?.throwIfAborted();
       mapOutcomes.set(region, { error });
     }
   });
@@ -107,6 +108,7 @@ async function performLiftover(
   /** @type {Map<string, {seq?: string, error?: string}>} */
   let sequenceMap = new Map();
   if (uniqueTargetRegions.length === 1) {
+    requestOptions.signal?.throwIfAborted();
     const single = [...validatedByVariant.values()][0];
     try {
       const seq = await referenceSequence(
@@ -119,9 +121,11 @@ async function performLiftover(
       );
       sequenceMap.set(single.targetRegion, { seq });
     } catch (error) {
+      requestOptions.signal?.throwIfAborted();
       sequenceMap.set(single.targetRegion, { error: errorMessage(error) });
     }
   } else if (uniqueTargetRegions.length > 1) {
+    requestOptions.signal?.throwIfAborted();
     try {
       sequenceMap = await referenceSequencesBatch(
         uniqueTargetRegions,
@@ -130,6 +134,7 @@ async function performLiftover(
         proxyConfig
       );
     } catch (error) {
+      requestOptions.signal?.throwIfAborted();
       for (const region of uniqueTargetRegions) {
         sequenceMap.set(region, { error: errorMessage(error) });
       }
@@ -156,10 +161,12 @@ async function performLiftover(
         );
         outcomes.set(originalVariant, { lifted });
       } catch (error) {
+        requestOptions.signal?.throwIfAborted();
         outcomes.set(originalVariant, { error });
       }
     }
   );
+  requestOptions.signal?.throwIfAborted();
 
   for (const originalVariant of variants) {
     const parsed = uniqueValid.get(originalVariant);

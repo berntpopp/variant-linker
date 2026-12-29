@@ -31,7 +31,8 @@
     },
     "bisect": {
       "enabled": true,
-      "maxDepth": 8
+      "maxDepth": 8,
+      "timeoutRetries": 0
     }
   },
   "cache": {

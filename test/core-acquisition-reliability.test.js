@@ -537,4 +537,71 @@ describe('Core acquisition identity and accounting', () => {
       else process.env.ENSEMBL_BASE_URL = previous;
     }
   });
+
+  it('propagates caller AbortSignal cancellation in performLiftover across all three phases', async () => {
+    const cancelReason = new Error('user cancelled liftover');
+    const makeCancelErr = () =>
+      Object.assign(new Error('canceled'), { name: 'AbortError', code: 'ERR_CANCELED' });
+
+    // Phase 1: /map GET aborted on the only variant
+    const ac1 = new AbortController();
+    sinon.stub(axios, 'get').callsFake(async () => {
+      ac1.abort(cancelReason);
+      throw makeCancelErr();
+    });
+    await assert.rejects(
+      performLiftover(['1-100-A-C'], false, { signal: ac1.signal }),
+      /user cancelled liftover/
+    );
+    sinon.restore();
+
+    // Phase 2: batched POST /sequence/region/human aborted
+    const ac2 = new AbortController();
+    sinon.stub(axios, 'get').callsFake(async (url) => {
+      const pos = Number(url.match(/1:(\d+)-/)[1]);
+      return {
+        data: {
+          mappings: [
+            {
+              original: { seq_region_name: '1', start: pos, end: pos, strand: 1 },
+              mapped: { seq_region_name: '2', start: pos + 100, end: pos + 100, strand: 1 },
+            },
+          ],
+        },
+      };
+    });
+    sinon.stub(axios, 'post').callsFake(async () => {
+      ac2.abort(cancelReason);
+      throw makeCancelErr();
+    });
+    await assert.rejects(
+      performLiftover(['1-100-A-C', '1-200-A-C'], false, { signal: ac2.signal }),
+      /user cancelled liftover/
+    );
+    sinon.restore();
+
+    // Phase 3: indel normalization GET /sequence/region/human aborted
+    const ac3 = new AbortController();
+    sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (url.includes('/map/')) {
+        return {
+          data: {
+            mappings: [
+              {
+                original: { seq_region_name: '1', start: 100, end: 102, strand: 1 },
+                mapped: { seq_region_name: '2', start: 200, end: 202, strand: -1 },
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('200..202')) return { data: { seq: 'CAT' } };
+      ac3.abort(cancelReason);
+      throw makeCancelErr();
+    });
+    await assert.rejects(
+      performLiftover(['1-100-ATG-A'], false, { signal: ac3.signal }),
+      /user cancelled liftover/
+    );
+  });
 });

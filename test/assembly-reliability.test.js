@@ -161,7 +161,7 @@ describe('Validated liftover contracts', () => {
       return { data: body.regions.map((query) => ({ query, seq: 'C' })), headers: {} };
     });
     const regions = ['1:10..10:1', '1:20..20:1', '1:30..30:1', '1:40..40:1'];
-    const map = await assembly.referenceSequencesBatch(regions, false, { maxRetries: 0 });
+    const map = await assembly.referenceSequencesBatch(regions);
     assert.deepEqual(seenSizes, [4, 2, 2]);
     for (const region of regions) assert.equal(map.get(region).seq, 'C');
   });

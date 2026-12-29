@@ -116,4 +116,25 @@ async function orderedChunks(inputs, run, options = {}) {
   }
 }
 
-module.exports = { orderedChunks, isBisectableError, upstreamErrorMessage };
+/** Build per-chunk request options: cap timeout retries on multi-item bisectable chunks so
+ * ECONNABORTED triggers bisection before deadlineMs, while keeping 429/5xx and single-item retries.
+ * @param {import('./requestContext').RequestOptions} requestOptions
+ * @param {number} chunkLength
+ * @param {AbortSignal} signal
+ * @returns {import('./requestContext').RequestOptions}
+ */
+function chunkRequestOptions(requestOptions, chunkLength, signal) {
+  if (
+    chunkLength > 1 &&
+    apiConfig.requests.bisect?.enabled !== false &&
+    requestOptions.maxTimeoutRetries === undefined
+  ) {
+    const timeoutRetries = apiConfig.requests.bisect?.timeoutRetries;
+    if (timeoutRetries !== undefined) {
+      return { ...requestOptions, signal, maxTimeoutRetries: timeoutRetries };
+    }
+  }
+  return { ...requestOptions, signal };
+}
+
+module.exports = { orderedChunks, isBisectableError, upstreamErrorMessage, chunkRequestOptions };

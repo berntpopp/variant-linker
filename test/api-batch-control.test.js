@@ -454,11 +454,78 @@ describe('Adaptive batch bisection on poison-pill 400 and ECONNABORTED timeouts'
     );
   });
 
-  it('supports originScheduler.pauseUntil to coordinate explicit origin-wide pauses', async () => {
+  it('bisects ECONNABORTED chunks under default timeoutMs/deadlineMs/maxRetries while keeping 5xx and single-item retries', async () => {
+    const clock = sinon.useFakeTimers();
+    const vep = require('../src/vepRegionsAnnotation');
+    const seenSizes = [];
+    sinon.stub(axios, 'post').callsFake(async (_url, body, config) => {
+      seenSizes.push(body.variants.length);
+      if (body.variants.length > 2) {
+        await delay(config.timeout, config.signal);
+        throw Object.assign(new Error(`timeout of ${config.timeout}ms exceeded`), {
+          code: 'ECONNABORTED',
+        });
+      }
+      return { data: body.variants.map((input) => ({ input })), headers: {} };
+    });
+
+    const inputs = [
+      '1 100 . A C . . .',
+      '1 200 . G T . . .',
+      '1 300 . C A . . .',
+      '1 400 . T G . . .',
+    ];
+    const pending = vep(inputs);
+    await clock.runAllAsync();
+    const results = await pending;
+    assert.deepEqual(
+      results.map((entry) => entry.input),
+      inputs
+    );
+    assert.deepEqual(seenSizes, [4, 2, 2]);
+    sinon.restore();
+
+    // Multi-item 503 still retries normally without bisecting
+    const retryClock = sinon.useFakeTimers();
+    let attempts503 = 0;
+    sinon.stub(axios, 'post').callsFake(async (_url, body) => {
+      attempts503++;
+      if (attempts503 <= 2) {
+        throw Object.assign(new Error('Service Unavailable'), {
+          response: { status: 503, headers: {} },
+        });
+      }
+      return { data: body.variants.map((input) => ({ input })), headers: {} };
+    });
+    const retryPending = vep(inputs);
+    await retryClock.runAllAsync();
+    const retryResults = await retryPending;
+    assert.equal(retryResults.length, 4);
+    assert.equal(attempts503, 3);
+    sinon.restore();
+
+    // Single-item ECONNABORTED still retries normally
+    const singleClock = sinon.useFakeTimers();
+    let singleAttempts = 0;
+    sinon.stub(axios, 'post').callsFake(async (_url, body) => {
+      singleAttempts++;
+      if (singleAttempts === 1) {
+        throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' });
+      }
+      return { data: body.variants.map((input) => ({ input })), headers: {} };
+    });
+    const singlePending = vep([inputs[0]]);
+    await singleClock.runAllAsync();
+    const singleResults = await singlePending;
+    assert.equal(singleResults[0].input, inputs[0]);
+    assert.equal(singleAttempts, 2);
+  });
+
+  it('waits on originScheduler.waitIfPaused when Retry-After cooldown is observed', async () => {
     const clock = sinon.useFakeTimers({ now: 1000 });
     const scheduler = createOriginScheduler();
     const url = 'https://pause-direct.test/endpoint';
-    scheduler.pauseUntil(url, 3500);
+    scheduler.observe(url, { 'retry-after': '2.5' });
     let resumed = false;
     const wait = scheduler.waitIfPaused(url, new AbortController().signal, 10000).then(() => {
       resumed = true;

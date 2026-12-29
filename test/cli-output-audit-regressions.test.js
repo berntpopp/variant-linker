@@ -249,6 +249,63 @@ describe('CLI, Scoring, Output and Schema audit regressions', function () {
     assert.match(formatted.data, /HIGH_IMPACT/);
   });
 
+  it('includes transcriptLevel scoring columns in non-streaming TSV output when scoringConfigPath is used', async () => {
+    const sinon = require('sinon');
+    const axios = require('axios').default;
+    const { analyzeVariant } = require('../src/variantLinkerCore');
+    const { processFileBased } = require('../src/cli/file');
+    const metaScoreDir = path.resolve(__dirname, '../scoring/meta_score_example');
+    const stub = sinon.stub(axios, 'post').resolves({
+      data: [
+        {
+          input: '1 100 . A G . . .',
+          seq_region_name: '1',
+          start: 100,
+          end: 100,
+          strand: 1,
+          allele_string: 'A/G',
+          most_severe_consequence: 'missense_variant',
+          colocated_variants: [{ frequencies: { gnomade: 0.001, gnomadg: 0.002 } }],
+          transcript_consequences: [
+            {
+              transcript_id: 'ENST00001',
+              gene_symbol: 'TP53',
+              impact: 'MODERATE',
+              consequence_terms: ['missense_variant'],
+              cadd_phred: 25,
+            },
+          ],
+        },
+      ],
+      headers: {},
+    });
+    try {
+      const apiTsv = await analyzeVariant({
+        variant: '1-100-A-G',
+        scoringConfigPath: metaScoreDir,
+        output: 'TSV',
+      });
+      assert.equal(typeof apiTsv, 'string');
+      const [apiHeader, apiRow] = apiTsv.split('\n');
+      assert.ok(apiHeader.split('\t').includes('MetaScore'), `Missing MetaScore in: ${apiHeader}`);
+      assert.equal(apiRow.split('\t')[apiHeader.split('\t').indexOf('MetaScore')], '123.4');
+
+      const outFile = path.join(directory, 'meta.tsv');
+      await processFileBased({
+        variant: '1-100-A-G',
+        scoring_config_path: metaScoreDir,
+        output: 'TSV',
+        save: outFile,
+      });
+      const cliTsv = fs.readFileSync(outFile, 'utf8').trim();
+      const [cliHeader, cliRow] = cliTsv.split('\n');
+      assert.ok(cliHeader.split('\t').includes('MetaScore'), `Missing MetaScore in: ${cliHeader}`);
+      assert.equal(cliRow.split('\t')[cliHeader.split('\t').indexOf('MetaScore')], '123.4');
+    } finally {
+      stub.restore();
+    }
+  });
+
   it('passes aggregated finalValue into condition when both aggregator and condition are specified', () => {
     const scored = applyScoring([{ transcript_consequences: [{ score: 0.95 }, { score: 0.2 }] }], {
       variables: {

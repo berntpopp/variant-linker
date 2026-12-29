@@ -297,27 +297,15 @@ function* jsonPieces(results) {
 }
 
 /**
- * Filters and formats the results from the variant processing.
+ * Applies `--pick-output` and filter criteria (function or JSON API criteria object) to an
+ * AnalysisResult without mutating the caller's object or annotations.
  *
- * An optional filter can be provided to transform the results before formatting.
- * The filter parameter can be either a function or a JSON API–compatible filter criteria object.
- * When a criteria object is provided, filtering is applied to:
- *   1. The top-level annotationData array.
- *   2. And, if criteria keys start with "transcript_consequences", the nested
- *      transcript_consequences arrays are filtered accordingly.
- * Additionally, statistics on the number of annotations (and transcript consequences)
- * before and after filtering are added to meta.stepsPerformed.
- *
- * @param {AnalysisResult} results - The results object from variant processing.
- * @param {Filter} filterParam - An optional filter function or filter criteria object.
- * @param {string} format - The desired output format (e.g., 'JSON').
- * @param {import('./analysisTypes').AnalysisParams} [params] - Additional parameters including pickOutput flag.
- * @returns {string|{header:string,data:string}|Iterable<string>} The serialized result, tabular
- *   stream chunk, or with params.jsonPieces the pieces of the JSON text.
- * @throws {Error} If an unsupported format is specified or if filtering fails.
+ * @param {AnalysisResult} results
+ * @param {Filter} filterParam
+ * @param {import('./analysisTypes').AnalysisParams} [params]
+ * @returns {AnalysisResult}
  */
-function filterAndFormatResults(results, filterParam, format, params = {}) {
-  debug('Starting results filtering and formatting');
+function applyFilters(results, filterParam, params = {}) {
   const needsMutation = Boolean(filterParam || params.pickOutput === true);
   const needsDeepTcClone = typeof filterParam === 'function';
   /** @type {AnalysisResult} */
@@ -436,6 +424,33 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
     // Log filtered results with detailed information
     debug('Filtered results: %O', filteredResults);
   }
+
+  return filteredResults;
+}
+
+/**
+ * Filters and formats the results from the variant processing.
+ *
+ * An optional filter can be provided to transform the results before formatting.
+ * The filter parameter can be either a function or a JSON API–compatible filter criteria object.
+ * When a criteria object is provided, filtering is applied to:
+ *   1. The top-level annotationData array.
+ *   2. And, if criteria keys start with "transcript_consequences", the nested
+ *      transcript_consequences arrays are filtered accordingly.
+ * Additionally, statistics on the number of annotations (and transcript consequences)
+ * before and after filtering are added to meta.stepsPerformed.
+ *
+ * @param {AnalysisResult} results - The results object from variant processing.
+ * @param {Filter} filterParam - An optional filter function or filter criteria object.
+ * @param {string} format - The desired output format (e.g., 'JSON').
+ * @param {import('./analysisTypes').AnalysisParams} [params] - Additional parameters including pickOutput flag.
+ * @returns {string|{header:string,data:string}|Iterable<string>} The serialized result, tabular
+ *   stream chunk, or with params.jsonPieces the pieces of the JSON text.
+ * @throws {Error} If an unsupported format is specified or if filtering fails.
+ */
+function filterAndFormatResults(results, filterParam, format, params = {}) {
+  debug('Starting results filtering and formatting');
+  let filteredResults = applyFilters(results, filterParam, params);
 
   let formattedResults;
   switch (format.toUpperCase()) {
@@ -563,6 +578,7 @@ function outputResults(results, filename) {
 
 module.exports = {
   processVariantLinking,
+  applyFilters,
   filterAndFormatResults,
   outputResults,
   jsonApiFilter, // Exported in case standalone use is desired.

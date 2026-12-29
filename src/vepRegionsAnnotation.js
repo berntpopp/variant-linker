@@ -1,7 +1,7 @@
 'use strict';
 const { fetchApi } = require('./apiHelper');
 const apiConfig = require('../config/apiConfig.json');
-const { orderedChunks, upstreamErrorMessage } = require('./api/orderedChunks');
+const { orderedChunks, upstreamErrorMessage, chunkRequestOptions } = require('./api/orderedChunks');
 /** Request region annotations in bounded chunks, optionally using two workers.
  * Bisects HTTP 400 and ECONNABORTED chunk failures to isolate invalid inputs without losing valid ones.
  * @param {string[]} variants
@@ -29,7 +29,7 @@ async function vepRegionsAnnotation(
         'POST',
         { variants: chunk },
         proxyConfig,
-        { ...requestOptions, signal }
+        chunkRequestOptions(requestOptions, chunk.length, signal)
       );
       if (
         !Array.isArray(response) ||

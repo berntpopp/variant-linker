@@ -5,6 +5,7 @@ const { analyzeVariant } = require('../variantLinkerCore');
 const { readVariantsFromVcf } = require('../vcfReader');
 const { readPedigree } = require('../pedReader');
 const { loadFeatures } = require('../featureParser');
+const { readScoringConfigFromFiles } = require('../scoring');
 const { parseOptionalParameters, readVariantsFromFile } = require('./helpers');
 const { writeOutput } = require('./write');
 const { filterAndFormatResults } = require('../variantLinkerProcessor');
@@ -49,6 +50,10 @@ async function processFileBased(params) {
   const sampleMap = parseSampleMap(params.sampleMap);
   const features =
     params.bedFile || params.geneList || params.jsonGenes ? await loadFeatures(params) : null;
+  const scoringPath = params.scoring_config_path || params.scoringConfigPath;
+  const scoringConfig = scoringPath
+    ? readScoringConfigFromFiles(scoringPath)
+    : params.scoringConfig;
   const calculateInheritance =
     params.calculateInheritance ?? Boolean(pedigreeData || (vcf && vcf.samples.length > 1));
   const result =
@@ -66,7 +71,8 @@ async function processFileBased(params) {
           vcfRecordMap: vcf?.vcfRecordMap,
           vcfHeaderLines: vcf?.headerLines,
           samples: vcf?.samples,
-          scoringConfigPath: params.scoring_config_path || params.scoringConfigPath,
+          scoringConfig,
+          scoringConfigPath: undefined,
           output: 'JSON',
           filter: undefined,
           pickOutput: false,
@@ -76,7 +82,14 @@ async function processFileBased(params) {
     result,
     params.filter ? JSON.parse(params.filter) : null,
     params.output,
-    { ...params, variants: undefined, sampleMap: undefined, isStreaming: false, jsonPieces: true }
+    {
+      ...params,
+      scoringConfig,
+      variants: undefined,
+      sampleMap: undefined,
+      isStreaming: false,
+      jsonPieces: true,
+    }
   );
   if (typeof content === 'object' && 'header' in content)
     throw new Error('Expected complete formatted output');

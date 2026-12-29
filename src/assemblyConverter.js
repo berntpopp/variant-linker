@@ -2,7 +2,7 @@
 const apiConfig = require('../config/apiConfig.json');
 const { fetchApi } = require('./apiHelper');
 const { getBaseUrl } = require('./configHelper');
-const { orderedChunks, upstreamErrorMessage } = require('./api/orderedChunks');
+const { orderedChunks, upstreamErrorMessage, chunkRequestOptions } = require('./api/orderedChunks');
 /** @typedef {{chr: string, pos: number, ref: string, alt: string}} ParsedVariant */
 /** @typedef {{seq_region_name: string, start: number, end: number, strand?: number, assembly?: string}} Region */
 /** @typedef {{original?: Region, mapped: Region}} Mapping */
@@ -156,8 +156,7 @@ async function referenceSequencesBatch(
         { regions: chunk },
         proxyConfig,
         {
-          ...context,
-          signal,
+          ...chunkRequestOptions(context, chunk.length, signal),
           assembly: 'GRCh38',
           baseUrl: context.baseUrl || getBaseUrl('GRCh38'),
         }

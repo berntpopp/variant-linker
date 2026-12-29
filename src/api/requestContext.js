@@ -6,8 +6,8 @@ const apiConfig = require('../../config/apiConfig.json');
  * deadlineMs bounds the entire fetch, including cache access, retries and backoff.
  * maxRetryDelayMs caps client backoff only; server Retry-After is always respected.
  * @typedef {{baseUrl?: string, assembly?: string, timeout?: number, timeoutMs?: number,
- * deadlineMs?: number, signal?: AbortSignal, maxRetries?: number, maxResponseBytes?: number,
- * maxRetryDelayMs?: number, postConcurrency?: number}} RequestOptions */
+ * deadlineMs?: number, signal?: AbortSignal, maxRetries?: number, maxTimeoutRetries?: number,
+ * maxResponseBytes?: number, maxRetryDelayMs?: number, postConcurrency?: number}} RequestOptions */
 
 /** Snapshot environment fallbacks once; explicit assembly wins over global defaults.
  * @param {RequestOptions} [options]
@@ -54,6 +54,11 @@ function resolveRequestOptions(options = {}) {
   }
   if (!Number.isInteger(resolved.maxRetries) || resolved.maxRetries < 0)
     throw new Error('maxRetries must be a nonnegative integer');
+  if (
+    resolved.maxTimeoutRetries !== undefined &&
+    (!Number.isInteger(resolved.maxTimeoutRetries) || resolved.maxTimeoutRetries < 0)
+  )
+    throw new Error('maxTimeoutRetries must be a nonnegative integer');
   const maxConcurrency = apiConfig.requests.maxPostConcurrency;
   if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1)
     throw new Error('maxPostConcurrency must be a positive integer');

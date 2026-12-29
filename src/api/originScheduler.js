@@ -68,16 +68,6 @@ function createOriginScheduler(options = {}) {
       }
     },
 
-    /** Coordinate an origin-wide pause until at least `untilMs` epoch milliseconds.
-     * @param {string} url @param {number} untilMs
-     */
-    pauseUntil(url, untilMs) {
-      if (!Number.isFinite(untilMs)) return;
-      const state = stateFor(url);
-      syncClock(state, Date.now());
-      state.cooldown = Math.max(state.cooldown, untilMs);
-    },
-
     /** Admit one transport attempt. deadlineAt is an absolute epoch in ms.
      * Queued requests recheck state after waiting because another response may
      * extend the shared cooldown while they are asleep.
