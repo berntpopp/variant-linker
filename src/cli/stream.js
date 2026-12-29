@@ -79,7 +79,10 @@ async function prepareStream(params) {
     ...defaults.vepOptions,
     ...params.vepOptions,
   });
-  if (params.pickOutput) vepOptions.pick = '1';
+  if (params.pickOutput) {
+    vepOptions.flag_pick = '1';
+    delete vepOptions.pick;
+  }
   const features =
     params.bedFile || params.geneList || params.jsonGenes ? await loadFeatures(params) : null;
   const scoringPath = params.scoring_config_path || params.scoringConfigPath;

@@ -59,8 +59,15 @@ describe('variantLinkerCore.js', () => {
       expect(hasTranscriptVersion('NM_001009944.3:c.540dup')).to.be.true;
       expect(hasTranscriptVersion('NM_000088.3:c.589G>T')).to.be.true;
       expect(hasTranscriptVersion('NR_123456.1:n.100A>G')).to.be.true;
+      expect(hasTranscriptVersion('NP_000050.2:p.Leu1982fs')).to.be.true;
       expect(hasTranscriptVersion('XM_047434208.1:c.540dup')).to.be.true;
-      expect(hasTranscriptVersion('ENST00000366667.9:c.803C>T')).to.be.false; // ENST doesn't match NM/NR pattern
+      expect(hasTranscriptVersion('XR_001737579.1:n.100A>G')).to.be.true;
+      expect(hasTranscriptVersion('ENST00000366667.9:c.803C>T')).to.be.true;
+      expect(hasTranscriptVersion('ENSP00000354687.2:p.Val600Glu')).to.be.true;
+      expect(hasTranscriptVersion('NC_000017.10:g.41245466G>A')).to.be.false;
+      expect(hasTranscriptVersion('NG_012772.3:g.5000A>G')).to.be.false;
+      expect(hasTranscriptVersion('NT_010783.15:g.100A>G')).to.be.false;
+      expect(hasTranscriptVersion('NW_003315950.2:g.100A>G')).to.be.false;
     });
 
     it('should return false for variants without transcript versions', () => {

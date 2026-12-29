@@ -24,6 +24,7 @@ describe('Configuration-driven transport defaults', () => {
       maxResponseBytes: 800,
       maxRetryDelayMs: 30,
       postConcurrency: 2,
+      liftoverMapConcurrency: 4,
     };
     const { resolveRequestOptions } = proxyquire('../src/api/requestContext', {
       '../../config/apiConfig.json': configured(defaults),
@@ -32,6 +33,7 @@ describe('Configuration-driven transport defaults', () => {
     for (const [key, value] of Object.entries(defaults)) assert.equal(actual[key], value, key);
     assert.equal(resolveRequestOptions({ timeoutMs: 99, postConcurrency: 1 }).timeoutMs, 99);
     assert.equal(resolveRequestOptions({ postConcurrency: 1 }).postConcurrency, 1);
+    assert.equal(resolveRequestOptions({ liftoverMapConcurrency: 2 }).liftoverMapConcurrency, 2);
   });
 
   it('rejects invalid configured transport budgets and concurrency bounds', () => {
@@ -42,6 +44,9 @@ describe('Configuration-driven transport defaults', () => {
       ['maxRetryDelayMs', NaN],
       ['postConcurrency', 3],
       ['maxPostConcurrency', 0],
+      ['liftoverMapConcurrency', 0],
+      ['liftoverMapConcurrency', 1.5],
+      ['liftoverMapConcurrency', -2],
     ]) {
       const { resolveRequestOptions } = proxyquire('../src/api/requestContext', {
         '../../config/apiConfig.json': configured({ [key]: value }),

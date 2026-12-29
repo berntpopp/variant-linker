@@ -57,6 +57,7 @@ const STANDARD_ANNOTATION_FIELDS = new Set([
   'dosage_sensitivity',
   'userFeatureOverlaps',
   'user_feature_overlap',
+  'transcriptVersionFallback',
 ]);
 
 // Hot consequence-level single-segment keys mapped to static switch IDs so V8

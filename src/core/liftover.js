@@ -66,7 +66,9 @@ async function performLiftover(
     uniqueValid.set(originalVariant, parsed);
   }
 
-  const concurrency = resolveRequestOptions(requestOptions).postConcurrency;
+  const resolvedOptions = resolveRequestOptions(requestOptions);
+  const concurrency = resolvedOptions.postConcurrency;
+  const mapConcurrency = resolvedOptions.liftoverMapConcurrency;
 
   // Phase 1: deduplicated /map GETs (multiallelic SNVs at the same site share one /map call).
   const uniqueMapRegions = [
@@ -74,9 +76,15 @@ async function performLiftover(
   ];
   /** @type {Map<string, {response?: {mappings: import('../assemblyConverter').Mapping[]}, error?: unknown}>} */
   const mapOutcomes = new Map();
-  await runBoundedPool(uniqueMapRegions, concurrency, requestOptions.signal, async (region) => {
+  const mapRequestOptions = { ...requestOptions, paced: true };
+  await runBoundedPool(uniqueMapRegions, mapConcurrency, requestOptions.signal, async (region) => {
     try {
-      const response = await liftOverCoordinates(region, cacheEnabled, requestOptions, proxyConfig);
+      const response = await liftOverCoordinates(
+        region,
+        cacheEnabled,
+        mapRequestOptions,
+        proxyConfig
+      );
       mapOutcomes.set(region, { response });
     } catch (error) {
       requestOptions.signal?.throwIfAborted();

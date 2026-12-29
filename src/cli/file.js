@@ -31,7 +31,10 @@ async function processFileBased(params) {
     ...defaults.vepOptions,
     ...params.vepOptions,
   });
-  if (params.pickOutput) vepOptions.pick = '1';
+  if (params.pickOutput) {
+    vepOptions.flag_pick = '1';
+    delete vepOptions.pick;
+  }
   const vcf =
     typeof params.vcfInput === 'string' ? await readVariantsFromVcf(params.vcfInput) : null;
   const variants = vcf

@@ -9,11 +9,15 @@ const os = require('os');
 function runCli(args, input) {
   const bootstrap = `
     const p = require.resolve('./src/vepRegionsAnnotation');
-    require.cache[p] = {id:p, filename:p, loaded:true, exports: async inputs => {
+    require.cache[p] = {id:p, filename:p, loaded:true, exports: async (inputs, options = {}) => {
       if(inputs.some(input => input.includes('999'))) throw new Error('fixture failure');
+      const emitPickFlag = String(options.flag_pick) === '1' && String(options.pick) !== '1';
       return inputs.map(input => ({input, seq_region_name:'1',start:100,end:100,
         allele_string:'A/C',most_severe_consequence:'missense_variant',
-        transcript_consequences:[{transcript_id:'T',consequence_terms:['missense_variant']}]}));
+        transcript_consequences:[
+          {transcript_id:'T',consequence_terms:['missense_variant'], ...(emitPickFlag ? { pick: 1 } : {})},
+          ...(emitPickFlag ? [{transcript_id:'T2',consequence_terms:['intron_variant']}] : []),
+        ]}));
     }};
     process.argv = ['node','src/main.js',...JSON.parse(process.env.VL_TEST_ARGS)];
     if (process.argv.includes('--stream')) {
@@ -236,7 +240,9 @@ describe('CLI stream contracts', function () {
     const parsed = JSON.parse(fromConfig.stdout);
     expect(parsed.annotationData).to.have.length(1);
     expect(parsed.annotationData[0].variantKey).to.equal('1-100-A-C');
-    expect(parsed.annotationData[0].transcript_consequences).to.deep.equal([]);
+    expect(parsed.annotationData[0].transcript_consequences).to.deep.equal([
+      { transcript_id: 'T', consequence_terms: ['missense_variant'], pick: 1 },
+    ]);
 
     const overridden = runCli(['--config', config, '--no-compact-json'], '');
     expect(overridden.status, overridden.stderr).to.equal(0);
@@ -257,5 +263,51 @@ describe('CLI stream contracts', function () {
     const lines = streamed.stdout.trim().split('\n');
     expect(lines).to.have.length(1);
     expect(JSON.parse(lines[0]).annotationData[0].variantKey).to.equal('1-100-A-C');
+  });
+
+  it('retains the picked consequence across file, stdin, and --stream modes and overrides pick=1', () => {
+    const fileRes = runCli(
+      ['--variant', '1-100-A-C', '--output', 'JSON', '--pick-output', '--vep_params', 'pick=1'],
+      ''
+    );
+    expect(fileRes.status, fileRes.stderr).to.equal(0);
+    const fileParsed = JSON.parse(fileRes.stdout);
+    expect(fileParsed.annotationData[0].transcript_consequences).to.deep.equal([
+      { transcript_id: 'T', consequence_terms: ['missense_variant'], pick: 1 },
+    ]);
+
+    const stdinRes = runCli(
+      ['--output', 'JSON', '--pick-output', '--vep_params', 'pick=1'],
+      '1-100-A-C\n'
+    );
+    expect(stdinRes.status, stdinRes.stderr).to.equal(0);
+    const stdinParsed = JSON.parse(stdinRes.stdout.trim());
+    expect(stdinParsed.annotationData[0].transcript_consequences).to.deep.equal([
+      { transcript_id: 'T', consequence_terms: ['missense_variant'], pick: 1 },
+    ]);
+
+    const vcf = path.join(directory, 'pick-stream.vcf');
+    fs.writeFileSync(
+      vcf,
+      '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tC\t.\t.\t.\n'
+    );
+    const streamRes = runCli(
+      [
+        '--stream',
+        '--vcf-input',
+        vcf,
+        '--output',
+        'JSON',
+        '--pick-output',
+        '--vep_params',
+        'pick=1',
+      ],
+      ''
+    );
+    expect(streamRes.status, streamRes.stderr).to.equal(0);
+    const streamParsed = JSON.parse(streamRes.stdout.trim());
+    expect(streamParsed.annotationData[0].transcript_consequences).to.deep.equal([
+      { transcript_id: 'T', consequence_terms: ['missense_variant'], pick: 1 },
+    ]);
   });
 });

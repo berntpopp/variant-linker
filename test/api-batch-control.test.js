@@ -345,6 +345,84 @@ describe('Opt-in POST worker integration', () => {
     await second;
     assert.deepEqual(starts, [0, minIntervalMs]);
   });
+
+  it('activates origin pacing when paced: true with postConcurrency: 1 and observes headers unconditionally', async () => {
+    const clock = sinon.useFakeTimers();
+    const minIntervalMs = apiConfig.requests.minIntervalMs;
+    const scheduler = createOriginScheduler();
+    const observeSpy = sinon.spy(scheduler, 'observe');
+    const { fetchApi } = proxyquire('../src/apiHelper', {
+      './api/originScheduler': { createOriginScheduler: () => scheduler },
+    });
+    const starts = [];
+    sinon.stub(axios, 'get').callsFake(async () => {
+      starts.push(Date.now());
+      return { data: [], headers: { 'x-ratelimit-remaining': '50', 'x-ratelimit-reset': '10' } };
+    });
+
+    // Serial call (not yet paced) still observes headers unconditionally
+    await fetchApi('/serial', {}, false, 'GET', null, null, {
+      baseUrl: 'https://serial-observe.test',
+      postConcurrency: 1,
+    });
+    assert.equal(observeSpy.callCount, 1);
+
+    // Paced call with postConcurrency: 1 adds origin to pacedOrigins and spaces subsequent calls
+    await fetchApi('/paced-1', {}, false, 'GET', null, null, {
+      baseUrl: 'https://paced-only.test',
+      postConcurrency: 1,
+      paced: true,
+    });
+    const second = fetchApi('/paced-2', {}, false, 'GET', null, null, {
+      baseUrl: 'https://paced-only.test',
+      postConcurrency: 1,
+      paced: true,
+    });
+    await clock.tickAsync(minIntervalMs - 1);
+    assert.deepEqual(starts, [0, 0]);
+    await clock.tickAsync(1);
+    await second;
+    assert.deepEqual(starts, [0, 0, minIntervalMs]);
+  });
+
+  it('shares 429 Retry-After cooldown across all 4 paced liftover /map workers', async () => {
+    const { resetOriginScheduler } = require('../src/apiHelper');
+    const { performLiftover } = require('../src/core/liftover');
+    resetOriginScheduler();
+    const clock = sinon.useFakeTimers();
+    let sent429 = false;
+    const mapTimes = [];
+    sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (!url.includes('/map/')) return { data: { seq: 'A' }, headers: {} };
+      mapTimes.push(Date.now());
+      const pos = Number(url.match(/1:(\d+)-/)[1]);
+      if (!sent429 && pos === 100) {
+        sent429 = true;
+        throw Object.assign(new Error('429'), {
+          response: { status: 429, headers: { 'retry-after': '2' } },
+        });
+      }
+      const m = { seq_region_name: '1', start: pos + 1000, end: pos + 1000, strand: 1 };
+      return {
+        data: { mappings: [{ original: { ...m, start: pos, end: pos }, mapped: m }] },
+        headers: {},
+      };
+    });
+    sinon.stub(axios, 'post').callsFake(async (_u, b) => ({
+      data: b.regions.map((q) => ({ query: q, seq: 'A' })),
+      headers: {},
+    }));
+    const pending = performLiftover(
+      ['1-100-A-C', '1-110-A-C', '1-120-A-C', '1-130-A-C', '1-140-A-C'],
+      false,
+      { postConcurrency: 1 }
+    );
+    await clock.runAllAsync();
+    const res = await pending;
+    assert.equal(res.liftedVariants.length, 5);
+    assert(mapTimes[mapTimes.length - 1] >= 2000, 'all workers must respect shared 429 cooldown');
+    resetOriginScheduler();
+  });
 });
 
 describe('Adaptive batch bisection on poison-pill 400 and ECONNABORTED timeouts', () => {

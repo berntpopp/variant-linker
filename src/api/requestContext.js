@@ -7,7 +7,8 @@ const apiConfig = require('../../config/apiConfig.json');
  * maxRetryDelayMs caps client backoff only; server Retry-After is always respected.
  * @typedef {{baseUrl?: string, assembly?: string, timeout?: number, timeoutMs?: number,
  * deadlineMs?: number, signal?: AbortSignal, maxRetries?: number, maxTimeoutRetries?: number,
- * maxResponseBytes?: number, maxRetryDelayMs?: number, postConcurrency?: number}} RequestOptions */
+ * maxResponseBytes?: number, maxRetryDelayMs?: number, postConcurrency?: number,
+ * liftoverMapConcurrency?: number, paced?: boolean}} RequestOptions */
 
 /** Snapshot environment fallbacks once; explicit assembly wins over global defaults.
  * @param {RequestOptions} [options]
@@ -32,6 +33,9 @@ function resolveRequestOptions(options = {}) {
     maxResponseBytes: options.maxResponseBytes ?? apiConfig.requests.maxResponseBytes,
     maxRetryDelayMs: options.maxRetryDelayMs ?? apiConfig.requests.maxRetryDelayMs,
     postConcurrency: options.postConcurrency ?? apiConfig.requests.postConcurrency,
+    liftoverMapConcurrency:
+      options.liftoverMapConcurrency ?? apiConfig.requests.liftoverMapConcurrency,
+    paced: Boolean(options.paced),
   };
   let parsedBaseUrl;
   try {
@@ -68,6 +72,8 @@ function resolveRequestOptions(options = {}) {
     resolved.postConcurrency > maxConcurrency
   )
     throw new Error(`postConcurrency must be an integer between 1 and ${maxConcurrency}`);
+  if (!Number.isSafeInteger(resolved.liftoverMapConcurrency) || resolved.liftoverMapConcurrency < 1)
+    throw new Error('liftoverMapConcurrency must be a positive integer');
   return Object.freeze(resolved);
 }
 

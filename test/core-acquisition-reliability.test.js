@@ -604,4 +604,40 @@ describe('Core acquisition identity and accounting', () => {
       /user cancelled liftover/
     );
   });
+
+  it('paces Phase 1 /map GETs at liftoverMapConcurrency <= 4 with postConcurrency: 1 and parity', async () => {
+    const { resetOriginScheduler } = require('../src/apiHelper');
+    const { minIntervalMs } = require('../config/apiConfig.json').requests;
+    resetOriginScheduler();
+    const clock = sinon.useFakeTimers();
+    const variants = Array.from({ length: 6 }, (_, i) => `1-${100 + i * 10}-A-C`);
+    let active = 0;
+    let peak = 0;
+    const starts = [];
+    sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (!url.includes('/map/')) return { data: { seq: 'A' }, headers: {} };
+      starts.push(Date.now());
+      peak = Math.max(peak, ++active);
+      const pos = Number(url.match(/1:(\d+)-/)[1]);
+      await new Promise((r) => {
+        setTimeout(r, (200 - pos) * 2 + 500);
+      });
+      active--;
+      const m = { seq_region_name: '1', start: pos + 1000, end: pos + 1000, strand: 1 };
+      return { data: { mappings: [{ original: { ...m, start: pos, end: pos }, mapped: m }] } };
+    });
+    sinon.stub(axios, 'post').callsFake(async (_u, b) => ({
+      data: b.regions.map((q) => ({ query: q, seq: 'A' })),
+    }));
+    const p4 = performLiftover(variants, false, { postConcurrency: 1 });
+    await clock.runAllAsync();
+    const res4 = await p4;
+    assert.equal(peak, 4);
+    for (let i = 1; i < 4; i++) assert(starts[i] - starts[i - 1] >= minIntervalMs);
+    resetOriginScheduler();
+    const p1 = performLiftover(variants, false, { postConcurrency: 1, liftoverMapConcurrency: 1 });
+    await clock.runAllAsync();
+    assert.deepEqual(res4, await p1);
+    resetOriginScheduler();
+  });
 });

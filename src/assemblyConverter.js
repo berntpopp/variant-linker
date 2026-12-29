@@ -42,7 +42,10 @@ async function liftOverCoordinates(
  */
 function parseVcfVariant(variant) {
   if (typeof variant !== 'string') return null;
-  const match = /^(?:chr)?([A-Za-z0-9._*]+)[:-](\d+)[:-]([ACGTN]+)[:-]([ACGTN]+)$/i.exec(variant);
+  const trimmed = variant.trim();
+  const match =
+    /^(?:chr)?([A-Za-z0-9._*]+)[:-](\d+)[:-]([ACGTN]+)[:-]([ACGTN]+)$/i.exec(trimmed) ||
+    /^(?:chr)?([A-Za-z0-9._*]+):(\d+)(?:\s+|:)([ACGTN]+)>([ACGTN]+)$/i.exec(trimmed);
   if (
     !match ||
     match[1].includes('..') ||

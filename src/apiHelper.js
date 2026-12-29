@@ -93,7 +93,7 @@ async function fetchApi(
         url.searchParams.set(key, String(value));
     }
     url.searchParams.sort();
-    if (context.postConcurrency > 1) pacedOrigins.add(url.origin);
+    if (context.postConcurrency > 1 || context.paced) pacedOrigins.add(url.origin);
     const verb = method.toUpperCase();
     if (!['GET', 'POST'].includes(verb)) throw new Error(`Unsupported HTTP method: ${verb}`);
     const canonicalBody =
@@ -134,7 +134,7 @@ async function fetchApi(
           verb === 'POST' ? axios.post(url.href, body, config) : axios.get(url.href, config),
           signal
         );
-        if (pacedOrigins.has(url.origin)) scheduler.observe(url.href, response.headers || {});
+        scheduler.observe(url.href, response.headers || {});
         // A string is unparsed text, such as an HTML maintenance page served with status 200.
         if (cacheEnabled && response.data && typeof response.data === 'object')
           await abortable(Promise.resolve(setCache(key, response.data)), signal);

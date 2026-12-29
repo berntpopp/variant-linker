@@ -7,6 +7,12 @@ const { parseVcfVariant } = require('../assemblyConverter');
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+const TRANSCRIPT_VERSION_RE = /^(?:(?:NM|NR|NP|XM|XR)_\d+|(?:ENST|ENSP)\d+)\.\d+:/;
+const TRANSCRIPT_GENE_RE =
+  /^((?:(?:NM|NR|NP|XM|XR)_\d+|(?:ENST|ENSP)\d+)(?:\.\d+)?)\(([A-Za-z0-9_.-]+)\)(:.*)$/;
+const MALFORMED_COORDINATE_RE =
+  /^(?:[0-9XY]+|MT?):\d+(?:\s+|:)(?:[ACGTN-]*>[ACGTN-]*|(?:del|ins|dup|inv)[ACGTN]*)$/i;
+
 /** @param {string} variant @returns {'VCF' | 'CNV' | 'HGVS'} */
 function detectInputFormat(variant) {
   if (!variant) throw new Error('No variant provided.');
@@ -15,15 +21,54 @@ function detectInputFormat(variant) {
   // SPDI (accession:position:deleted:inserted) counts from 0, so the recoder must resolve it.
   if (/^(?:[A-Z]{2}_\d+|(?:CM|CP)\d+|LRG_\d+(?:t\d+)?|ENS[A-Z]*\d+)(?:\.\d+)?:\d+:/i.test(cleaned))
     return 'HGVS';
-  return parseVcfVariant(cleaned) ? 'VCF' : 'HGVS';
+  if (parseVcfVariant(cleaned)) return 'VCF';
+  if (MALFORMED_COORDINATE_RE.test(cleaned)) {
+    throw new Error(`Invalid coordinate variant "${variant}": expected explicit REF>ALT bases`);
+  }
+  return 'HGVS';
 }
 /** @param {string} variant */
 function hasTranscriptVersion(variant) {
-  return /^[A-Z]{2}_\d+\.\d+:/.test(variant);
+  return TRANSCRIPT_VERSION_RE.test(variant);
 }
 /** @param {string} variant */
 function stripTranscriptVersion(variant) {
-  return variant.replace(/(\.[0-9]+)(:)/, '$2');
+  if (!hasTranscriptVersion(variant)) return variant;
+  return variant.replace(/^((?:(?:NM|NR|NP|XM|XR)_\d+|(?:ENST|ENSP)\d+))\.\d+(:)/, '$1$2');
+}
+/** Strip parenthetical (GENE) only immediately after an allowlisted transcript accession.
+ * Never strips NC_...(NM_...):c. genomic-transcript parentheses.
+ * @param {string} raw
+ * @returns {{normalized: string, strippedGene: string | null}}
+ */
+function normalizeClinicalInput(raw) {
+  if (typeof raw !== 'string') return { normalized: raw, strippedGene: null };
+  const match = TRANSCRIPT_GENE_RE.exec(raw.trim());
+  if (!match) return { normalized: raw, strippedGene: null };
+  return { normalized: `${match[1]}${match[3]}`, strippedGene: match[2] };
+}
+/** Warn to stderr if a stripped (GENE) symbol is absent from returned transcript_consequences.
+ * @param {string} originalInput
+ * @param {string | null} strippedGene
+ * @param {import('../dataTypes').Annotation[]} annotations
+ */
+function warnIfStrippedGeneAbsent(originalInput, strippedGene, annotations) {
+  if (!strippedGene) return;
+  const valid = annotations.filter((ann) => ann && !ann.error);
+  if (!valid.length) return;
+  const target = strippedGene.toUpperCase();
+  const matched = valid.some(
+    (ann) =>
+      Array.isArray(ann.transcript_consequences) &&
+      ann.transcript_consequences.some(
+        (tc) => typeof tc?.gene_symbol === 'string' && tc.gene_symbol.toUpperCase() === target
+      )
+  );
+  if (!matched) {
+    console.error(
+      `Warning: Stripped gene symbol "${strippedGene}" from "${originalInput}" was not found in returned transcript_consequences.`
+    );
+  }
 }
 /** @param {unknown} error */
 function errorMessage(error) {
@@ -184,6 +229,8 @@ module.exports = {
   detectInputFormat,
   hasTranscriptVersion,
   stripTranscriptVersion,
+  normalizeClinicalInput,
+  warnIfStrippedGeneAbsent,
   isTranscriptFallbackError,
   formatCoordinateVariant,
   vcfVariantKey,

@@ -3,6 +3,8 @@ const {
   detectInputFormat,
   hasTranscriptVersion,
   stripTranscriptVersion,
+  normalizeClinicalInput,
+  warnIfStrippedGeneAbsent,
   isTranscriptFallbackError,
   recodedVariants,
   formatCoordinateVariant,
@@ -16,7 +18,8 @@ const { annotateResolved } = require('./batchVariants');
  * @returns {Promise<import('../analysisTypes').ProcessingResult>}
  */
 async function processSingleVariant(variant, params, dependencies) {
-  const inputFormat = detectInputFormat(variant);
+  const { normalized, strippedGene } = normalizeClinicalInput(variant);
+  const inputFormat = detectInputFormat(normalized);
   /** @type {unknown} */
   let variantData = null;
   /** @type {import('../analysisTypes').TranscriptFallback | undefined} */
@@ -24,7 +27,7 @@ async function processSingleVariant(variant, params, dependencies) {
   /** @type {import('./batchVariants').ResolvedVariant[]} */
   let resolved;
   if (inputFormat !== 'HGVS')
-    resolved = [{ ...formatCoordinateVariant(variant), originalInput: variant, inputFormat }];
+    resolved = [{ ...formatCoordinateVariant(normalized), originalInput: variant, inputFormat }];
   else {
     /** @param {string} input */
     const recode = async (input) => {
@@ -44,11 +47,11 @@ async function processSingleVariant(variant, params, dependencies) {
       }));
     };
     try {
-      resolved = await recode(variant);
+      resolved = await recode(normalized);
     } catch (originalError) {
-      if (!hasTranscriptVersion(variant) || !isTranscriptFallbackError(originalError))
+      if (!hasTranscriptVersion(normalized) || !isTranscriptFallbackError(originalError))
         throw originalError;
-      const fallbackVariant = stripTranscriptVersion(variant);
+      const fallbackVariant = stripTranscriptVersion(normalized);
       try {
         resolved = await recode(fallbackVariant);
       } catch (fallbackError) {
@@ -62,9 +65,14 @@ async function processSingleVariant(variant, params, dependencies) {
         fallbackVariant,
         reason: 'Transcript version caused Variant Recoder failure',
       };
+      console.error(
+        `Warning: Transcript version fallback applied for "${variant}" -> "${fallbackVariant}"`
+      );
+      resolved = resolved.map((entry) => ({ ...entry, transcriptVersionFallback }));
     }
   }
   const annotationData = await annotateResolved(resolved, params, dependencies);
+  warnIfStrippedGeneAbsent(variant, strippedGene, annotationData);
   return {
     inputFormat,
     variantData,

@@ -3,6 +3,8 @@ const {
   detectInputFormat,
   hasTranscriptVersion,
   stripTranscriptVersion,
+  normalizeClinicalInput,
+  warnIfStrippedGeneAbsent,
   isTranscriptFallbackError,
   formatCoordinateVariant,
   recodedVariants,
@@ -10,7 +12,8 @@ const {
 } = require('./input');
 const { alignResponses } = require('./responseMatching');
 /** @typedef {import('./input').CoordinateVariant & {originalInput: string, inputFormat: string,
- * recoderData?: import('../dataTypes').Annotation, allele?: string}} ResolvedVariant */
+ * recoderData?: import('../dataTypes').Annotation, allele?: string,
+ * transcriptVersionFallback?: import('../analysisTypes').TranscriptFallback}} ResolvedVariant */
 /** @typedef {ResolvedVariant & {index: number}} PendingVariant */
 /** Annotate resolved coordinates, one ordered result per entry.
  * @param {ResolvedVariant[]} entries
@@ -39,6 +42,9 @@ async function annotateResolved(entries, params, dependencies) {
     vcfString: entry.vcfString,
     ...(entry.vcfInfo ? { vcfInfo: entry.vcfInfo } : {}),
     ...(entry.recoderData ? { recoderData: entry.recoderData, allele: entry.allele } : {}),
+    ...(entry.transcriptVersionFallback
+      ? { transcriptVersionFallback: entry.transcriptVersionFallback }
+      : {}),
   }));
 }
 /** Acquire batches by echoed identity, with ordered outcomes for every original input.
@@ -52,8 +58,10 @@ async function processBatchVariants(variants, params, dependencies) {
   const outcomes = variants.map(() => []);
   /** @type {PendingVariant[]} */
   const pending = [];
-  /** @type {{variant: string, index: number}[]} */
+  /** @type {{variant: string, normalized: string, index: number}[]} */
   const hgvs = [];
+  /** @type {Map<number, {variant: string, strippedGene: string}>} */
+  const strippedGenes = new Map();
   /** @param {number} index @param {string} inputFormat @param {unknown} error */
   const failed = (index, inputFormat, error) => {
     outcomes[index].push({
@@ -68,11 +76,13 @@ async function processBatchVariants(variants, params, dependencies) {
   variants.forEach((variant, index) => {
     let inputFormat = 'HGVS';
     try {
-      inputFormat = detectInputFormat(variant);
-      if (inputFormat === 'HGVS') hgvs.push({ variant, index });
+      const { normalized, strippedGene } = normalizeClinicalInput(variant);
+      if (strippedGene) strippedGenes.set(index, { variant, strippedGene });
+      inputFormat = detectInputFormat(normalized);
+      if (inputFormat === 'HGVS') hgvs.push({ variant, normalized, index });
       else
         pending.push({
-          ...formatCoordinateVariant(variant),
+          ...formatCoordinateVariant(normalized),
           index,
           originalInput: variant,
           inputFormat,
@@ -84,7 +94,7 @@ async function processBatchVariants(variants, params, dependencies) {
   if (hgvs.length) {
     // Ensembl reads a whole POST in the format of its first ID: after an rsID, HGVS resolves to a
     // wrong position. The colon count separates rsIDs (0), HGVS (1) and SPDI (3).
-    const unique = [...new Set(hgvs.map((entry) => entry.variant))];
+    const unique = [...new Set(hgvs.map((entry) => entry.normalized))];
     /** @param {string} variant */
     const format = (variant) => variant.split(':').length - 1;
     /** @type {Map<string, import('../dataTypes').Annotation>} */
@@ -104,10 +114,10 @@ async function processBatchVariants(variants, params, dependencies) {
     }
     /** @type {{variant: string, index: number, fallbackVariant: string, originalError: unknown}[]} */
     const fallbackQueue = [];
-    for (const { variant, index } of hgvs) {
-      const result = recoderByInput.get(variant);
+    for (const { variant, normalized, index } of hgvs) {
+      const result = recoderByInput.get(normalized);
       try {
-        for (const coordinate of recodedVariants(result, variant)) {
+        for (const coordinate of recodedVariants(result, normalized)) {
           pending.push({
             ...coordinate,
             originalInput: variant,
@@ -117,11 +127,11 @@ async function processBatchVariants(variants, params, dependencies) {
           });
         }
       } catch (error) {
-        if (hasTranscriptVersion(variant) && isTranscriptFallbackError(error)) {
+        if (hasTranscriptVersion(normalized) && isTranscriptFallbackError(error)) {
           fallbackQueue.push({
             variant,
             index,
-            fallbackVariant: stripTranscriptVersion(variant),
+            fallbackVariant: stripTranscriptVersion(normalized),
             originalError: error,
           });
         } else {
@@ -133,23 +143,27 @@ async function processBatchVariants(variants, params, dependencies) {
       const uniqueFallbacks = [...new Set(fallbackQueue.map((entry) => entry.fallbackVariant))];
       /** @type {Map<string, import('../dataTypes').Annotation>} */
       const fallbackByInput = new Map();
-      /** @type {unknown} */
-      let fallbackPostError = null;
-      try {
-        const responses = await dependencies.variantRecoderPost(
-          uniqueFallbacks,
-          params.recoderOptions,
-          params.cache,
-          params.proxyConfig,
-          params.requestOptions
-        );
-        alignResponses(responses, uniqueFallbacks, true).forEach((entry, index) =>
-          fallbackByInput.set(uniqueFallbacks[index], entry)
-        );
-      } catch (error) {
-        fallbackPostError = error;
+      /** @type {Map<number, unknown>} */
+      const fallbackErrorsByFormat = new Map();
+      for (const colons of new Set(uniqueFallbacks.map(format))) {
+        const ids = uniqueFallbacks.filter((variant) => format(variant) === colons);
+        try {
+          const responses = await dependencies.variantRecoderPost(
+            ids,
+            params.recoderOptions,
+            params.cache,
+            params.proxyConfig,
+            params.requestOptions
+          );
+          alignResponses(responses, ids, true).forEach((entry, index) =>
+            fallbackByInput.set(ids[index], entry)
+          );
+        } catch (error) {
+          fallbackErrorsByFormat.set(colons, error);
+        }
       }
       for (const { variant, index, fallbackVariant, originalError } of fallbackQueue) {
+        const fallbackPostError = fallbackErrorsByFormat.get(format(fallbackVariant));
         if (fallbackPostError) {
           failed(
             index,
@@ -162,13 +176,23 @@ async function processBatchVariants(variants, params, dependencies) {
         }
         const fallbackResult = fallbackByInput.get(fallbackVariant);
         try {
-          for (const coordinate of recodedVariants(fallbackResult, fallbackVariant)) {
+          const coordinates = recodedVariants(fallbackResult, fallbackVariant);
+          const transcriptVersionFallback = {
+            originalVariant: variant,
+            fallbackVariant,
+            reason: 'Transcript version caused Variant Recoder failure',
+          };
+          console.error(
+            `Warning: Transcript version fallback applied for "${variant}" -> "${fallbackVariant}"`
+          );
+          for (const coordinate of coordinates) {
             pending.push({
               ...coordinate,
               originalInput: variant,
               index,
               inputFormat: 'HGVS',
               recoderData: fallbackResult,
+              transcriptVersionFallback,
             });
           }
         } catch (fallbackError) {
@@ -191,6 +215,9 @@ async function processBatchVariants(variants, params, dependencies) {
     if (!group.length) continue;
     const annotations = await annotateResolved(group, params, dependencies);
     group.forEach((entry, index) => outcomes[entry.index].push(annotations[index]));
+  }
+  for (const [index, { variant, strippedGene }] of strippedGenes) {
+    warnIfStrippedGeneAbsent(variant, strippedGene, outcomes[index]);
   }
   return { annotationData: outcomes.flat() };
 }
