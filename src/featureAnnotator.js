@@ -7,9 +7,10 @@
 
 'use strict';
 
-const path = require('path');
 const debug = require('debug')('variant-linker:feature-annotator');
-const { normalizeChrom } = require('./features/data');
+const { basename, normalizeChrom } = require('./features/data');
+
+const RESERVED_OVERLAP_KEYS = new Set(['source', 'type', 'identifier', 'gene_source_type']);
 
 /**
  * Annotates variants with overlap information from user-provided features.
@@ -24,9 +25,11 @@ function annotateOverlaps(annotationData, features) {
   }
 
   const { featuresByChrom, geneSets } = features;
-  debug(`Starting overlap annotation for ${annotationData.length} variants`);
-  debug(`Available chromosomes in features: ${Object.keys(featuresByChrom || {}).join(', ')}`);
-  debug(`Total genes in gene sets: ${geneSets ? geneSets.size : 0}`);
+  if (debug.enabled) {
+    debug(`Starting overlap annotation for ${annotationData.length} variants`);
+    debug(`Available chromosomes in features: ${Object.keys(featuresByChrom || {}).join(', ')}`);
+    debug(`Total genes in gene sets: ${geneSets ? geneSets.size : 0}`);
+  }
 
   let totalRegionOverlaps = 0;
   let totalGeneOverlaps = 0;
@@ -40,23 +43,25 @@ function annotateOverlaps(annotationData, features) {
       const start = Number(annotation.start);
       const end = Number(annotation.end);
 
-      if (featuresByChrom[chrom]) {
+      if (featuresByChrom[chrom] && Number.isFinite(start) && Number.isFinite(end)) {
+        const low = Math.min(start, end);
+        const high = Math.max(start, end);
         try {
-          const overlappingRegions = featuresByChrom[chrom].search(start, end);
+          const overlappingRegions = featuresByChrom[chrom].search(low, high);
 
           for (const region of overlappingRegions) {
             /** @type {import('./dataTypes').FeatureOverlap} */
             const overlapData = {
               type: 'region',
               name: region.name || 'unnamed',
-              source: path.basename(region.source || 'unknown'),
+              source: basename(region.source || 'unknown'),
               chrom: chrom,
               region_start: region.low,
               region_end: region.high,
             };
 
             // Add optional fields if they exist
-            if (region.score !== null && region.score !== undefined) {
+            if (typeof region.score === 'number' && Number.isFinite(region.score)) {
               overlapData.score = region.score;
             }
             if (region.strand) {
@@ -68,7 +73,7 @@ function annotateOverlaps(annotationData, features) {
           }
 
           debug(
-            `Found ${overlappingRegions.length} region overlaps for variant at ${chrom}:${start}-${end}`
+            `Found ${overlappingRegions.length} region overlaps for variant at ${chrom}:${low}-${high}`
           );
         } catch (error) {
           if (!(error instanceof Error)) throw error;
@@ -92,9 +97,11 @@ function annotateOverlaps(annotationData, features) {
         }
       }
 
-      debug(
-        `Checking ${variantGenes.size} genes for overlap: ${Array.from(variantGenes).join(', ')}`
-      );
+      if (debug.enabled) {
+        debug(
+          `Checking ${variantGenes.size} genes for overlap: ${Array.from(variantGenes).join(', ')}`
+        );
+      }
 
       for (const gene of variantGenes) {
         if (geneSets.has(gene)) {
@@ -105,16 +112,16 @@ function annotateOverlaps(annotationData, features) {
             const overlapData = {
               type: 'gene',
               identifier: gene,
-              source: path.basename(geneInfo.source || 'unknown'),
+              source: basename(geneInfo.source || 'unknown'),
               gene_source_type: geneInfo.type || 'unknown',
             };
 
-            // Add additional fields from JSON genes
-            Object.keys(geneInfo).forEach((key) => {
-              if (!['source', 'type'].includes(key)) {
+            // Add additional fields from JSON genes without clobbering reserved metadata keys
+            for (const key of Object.keys(geneInfo)) {
+              if (!RESERVED_OVERLAP_KEYS.has(key)) {
                 overlapData[key] = geneInfo[key];
               }
-            });
+            }
 
             annotation.user_feature_overlap.push(overlapData);
             totalGeneOverlaps++;

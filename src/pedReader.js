@@ -74,27 +74,30 @@ function parsePedigreeText(text) {
 
     const [familyId, sampleId, fatherId, motherId, sexCode, affectedStatusCode] = columns;
 
-    // Parse sex and affected status to integers
-    const sex = parseInt(sexCode, 10);
-    const affectedStatus = parseInt(affectedStatusCode, 10);
-
-    // Validate sex code (0=unknown, 1=male, 2=female)
-    if (![0, 1, 2].includes(sex)) {
-      const msg = `Line ${i + 1}: Invalid sex code "${sexCode}" for "${sampleId}". Using 0.`;
-      debug(msg);
+    // Parse sex (0=unknown, 1=male, 2=female) and affected status (0=unknown, 1=unaffected, 2=affected) strictly
+    const validSex = /^[012]$/.test(sexCode);
+    const sex = validSex ? Number(sexCode) : 0;
+    if (!validSex) {
+      debug(`Line ${i + 1}: Invalid sex code "${sexCode}" for "${sampleId}". Using 0.`);
     }
 
-    // Validate affected status (0=unknown, 1=unaffected, 2=affected)
-    if (![0, 1, 2].includes(affectedStatus)) {
-      const msg = `Line ${i + 1}: Bad status "${affectedStatusCode}" (${sampleId}). Set to 0.`;
-      debug(msg);
+    const validStatus = /^[012]$/.test(affectedStatusCode);
+    const affectedStatus = validStatus ? Number(affectedStatusCode) : 0;
+    if (!validStatus) {
+      debug(`Line ${i + 1}: Bad status "${affectedStatusCode}" (${sampleId}). Set to 0.`);
     }
 
-    // VCF samples carry no family ID, so an ID used by two families cannot be matched to either.
+    // VCF samples carry no family ID, so sample IDs must be unique across the PED file.
     const previous = pedigreeData.get(sampleId);
-    if (previous && previous.familyId !== familyId) {
+    if (previous) {
+      if (previous.familyId !== familyId) {
+        throw new Error(
+          `Sample ID "${sampleId}" is used in families "${previous.familyId}" and "${familyId}". ` +
+            'Sample IDs must be unique in the PED file.'
+        );
+      }
       throw new Error(
-        `Sample ID "${sampleId}" is used in families "${previous.familyId}" and "${familyId}". ` +
+        `Duplicate sample ID "${sampleId}" in family "${familyId}". ` +
           'Sample IDs must be unique in the PED file.'
       );
     }
@@ -104,8 +107,8 @@ function parsePedigreeText(text) {
       familyId,
       fatherId,
       motherId,
-      sex: [0, 1, 2].includes(sex) ? sex : 0,
-      affectedStatus: [0, 1, 2].includes(affectedStatus) ? affectedStatus : 0,
+      sex,
+      affectedStatus,
     });
   }
 

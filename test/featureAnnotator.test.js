@@ -10,6 +10,7 @@ const {
   hasUserFeatureOverlaps,
   formatUserFeatureOverlaps,
 } = require('../src/featureAnnotator');
+const { parseBedText, parseJsonGenesData, buildFeatures } = require('../src/features/data');
 
 describe('featureAnnotator', () => {
   let sandbox;
@@ -226,6 +227,59 @@ describe('featureAnnotator', () => {
       const result = annotateOverlaps(annotationData, features);
 
       expect(result[0].user_feature_overlap).to.have.length(0);
+    });
+
+    it('should normalize inverted VEP insertion coordinates (start > end) for BED overlap', () => {
+      const regions = parseBedText(
+        'chr1\t50\t100\texon1\t.\t+\nchr1\t100\t200\texon2\t50\t+\nchr1\t99\t100\thotspot\n'
+      );
+      const features = buildFeatures({ beds: [{ source: '/tmp/exons.bed', regions }] });
+      const annotationData = [{ seq_region_name: '1', start: 101, end: 100 }];
+
+      const result = annotateOverlaps(annotationData, features);
+      const names = result[0].user_feature_overlap.map((item) => item.name);
+      expect(names).to.deep.equal(['exon1', 'exon2', 'hotspot']);
+      expect(result[0].user_feature_overlap[0]).to.not.have.property('score');
+      expect(result[0].user_feature_overlap[1].score).to.equal(50);
+    });
+
+    it('should protect reserved gene overlap metadata from colliding JSON dataFields', () => {
+      const genes = parseJsonGenesData(
+        [
+          {
+            symbol: 'BRCA1',
+            type: 'green',
+            source: 'PanelApp',
+            identifier: 'ALT_ID',
+            gene_source_type: 'custom',
+            panel: 'cancer',
+          },
+        ],
+        {
+          identifier: 'symbol',
+          dataFields: ['type', 'source', 'identifier', 'gene_source_type', 'panel'],
+        },
+        '/tmp/panel.json'
+      );
+      const features = buildFeatures({ jsonGenes: [{ source: '/tmp/panel.json', genes }] });
+      const annotationData = [
+        {
+          seq_region_name: '1',
+          start: 1,
+          end: 1,
+          transcript_consequences: [{ gene_symbol: 'BRCA1' }],
+        },
+      ];
+
+      const [annotated] = annotateOverlaps(annotationData, features);
+      expect(annotated.user_feature_overlap).to.have.length(1);
+      expect(annotated.user_feature_overlap[0]).to.deep.equal({
+        type: 'gene',
+        identifier: 'BRCA1',
+        source: 'panel.json',
+        gene_source_type: 'json_genes',
+        panel: 'cancer',
+      });
     });
 
     it('should handle invalid annotation data', () => {

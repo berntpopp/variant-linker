@@ -23,7 +23,7 @@ function isRef(gt) {
 /** @param {string|null|undefined} gt @returns {boolean} */
 function isHet(gt) {
   const call = parseGenotype(gt);
-  return !call.missing && call.alleles.length === 2 && new Set(call.alleles).size === 2;
+  return !call.missing && call.alleles.length === 2 && call.alleles[0] !== call.alleles[1];
 }
 
 /** @param {string|null|undefined} gt @returns {boolean} */

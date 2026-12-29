@@ -1,7 +1,21 @@
 'use strict';
-const path = require('path');
 const IntervalTree = require('node-interval-tree').default;
 /** @typedef {{beds?:Array<{source:string,regions:import('../dataTypes').BedRegion[]}>,geneLists?:Array<{source:string,genes:import('../dataTypes').GeneRecord[]}>,jsonGenes?:Array<{source:string,genes:import('../dataTypes').GeneRecord[]}>}} FeatureSources */
+
+const NON_NEGATIVE_INT = /^\d+$/;
+const RESERVED_GENE_FIELDS = new Set(['identifier', 'source']);
+
+/** Cross-platform basename without node:path or path-browserify.
+ * @param {string} filePath @returns {string}
+ */
+function basename(filePath) {
+  return (
+    String(filePath)
+      .replace(/[/\\]+$/, '')
+      .split(/[/\\]/)
+      .pop() || ''
+  );
+}
 
 /** Strip any chr prefix and name the mitochondrion MT, as VEP does.
  * @param {unknown} name @returns {string}
@@ -26,15 +40,18 @@ function parseBedText(text, source = 'BED data') {
     const columns = line.split(line.includes('\t') ? '\t' : /\s+/);
     if (columns.length < 3) continue;
     const chrom = columns[0].replace(/^chr/i, '');
-    const start = parseInt(columns[1], 10),
-      end = parseInt(columns[2], 10);
-    if (isNaN(start) || isNaN(end) || start < 0 || end <= start) continue;
+    if (!NON_NEGATIVE_INT.test(columns[1]) || !NON_NEGATIVE_INT.test(columns[2])) continue;
+    const start = Number(columns[1]),
+      end = Number(columns[2]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start) continue;
+    const rawScore = columns[4];
+    const parsedScore = rawScore && rawScore !== '.' ? Number(rawScore) : null;
     regions.push({
       chrom,
       start,
       end,
       name: columns[3] || `region_${index + 1}`,
-      score: columns[4] ? parseFloat(columns[4]) : null,
+      score: parsedScore !== null && Number.isFinite(parsedScore) ? parsedScore : null,
       strand: columns[5] || null,
     });
   }
@@ -48,7 +65,7 @@ function parseGeneListText(text, source = 'genes') {
   return text.split('\n').flatMap((line, index) => {
     const identifier = line.trim();
     return identifier && !identifier.startsWith('#')
-      ? [{ identifier, source: path.basename(source), line: index + 1 }]
+      ? [{ identifier, source: basename(source), line: index + 1 }]
       : [];
   });
 }
@@ -69,10 +86,10 @@ function parseJsonGenesData(data, mapping, source = 'genes.json') {
     const identifier = record[mapping.identifier];
     if (!identifier) continue;
     /** @type {import('../dataTypes').GeneRecord} */
-    const gene = { identifier: String(identifier), source: path.basename(source) };
+    const gene = { identifier: String(identifier), source: basename(source) };
     if (Array.isArray(mapping.dataFields)) {
       for (const field of mapping.dataFields) {
-        if (record[field] !== undefined)
+        if (!RESERVED_GENE_FIELDS.has(field) && record[field] !== undefined)
           Object.defineProperty(gene, field, {
             value: record[field],
             enumerable: true,
@@ -122,13 +139,14 @@ function buildFeatures(sources = {}) {
                 Object.entries(gene).filter(([key]) => key !== 'identifier' && key !== 'source')
               )
             : {};
-        geneSets.get(gene.identifier)?.push({ source, type, ...extra });
+        geneSets.get(gene.identifier)?.push({ ...extra, source, type });
       }
     }
   }
   return { featuresByChrom, geneSets };
 }
 module.exports = {
+  basename,
   normalizeChrom,
   parseBedText,
   parseGeneListText,

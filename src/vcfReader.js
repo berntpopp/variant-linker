@@ -71,13 +71,22 @@ function parseEntries(parser, line, recordId, samples) {
     FORMAT: record.FORMAT,
   };
   const columns = line.split('\t');
-  const gtIndex = (columns[8] || '').split(':').indexOf('GT');
-  const originalGenotypes = new Map(
-    samples.map((sample, index) => [
-      sample,
-      gtIndex < 0 ? './.' : (columns[index + 9] || '').split(':')[gtIndex] || './.',
-    ])
-  );
+  const formatCol = columns[8] || '';
+  const gtIndex =
+    formatCol === 'GT' || formatCol.startsWith('GT:') ? 0 : formatCol.split(':').indexOf('GT');
+  /** @type {Map<string,string>} */
+  const originalGenotypes = new Map();
+  for (let index = 0; index < samples.length; index++) {
+    let gt = './.';
+    if (gtIndex === 0) {
+      const col = columns[index + 9] || '';
+      const colon = col.indexOf(':');
+      gt = (colon < 0 ? col : col.slice(0, colon)) || './.';
+    } else if (gtIndex > 0) {
+      gt = (columns[index + 9] || '').split(':')[gtIndex] || './.';
+    }
+    originalGenotypes.set(samples[index], gt);
+  }
   if (columns[4] === '.')
     return [
       {
@@ -101,27 +110,27 @@ function parseEntries(parser, line, recordId, samples) {
     record.ALT.some((alt) => !alt || alt === '.')
   )
     throw new Error(`Invalid VCF ALT at ${recordId}`);
-  return record.ALT.flatMap((alt, index) => {
-    if (!alt || alt === '.') return [];
+  return record.ALT.map((alt, index) => {
     const altIndex = index + 1;
     const key = vcfVariantKey(originalRecord, index);
-    return [
-      {
-        key,
-        chrom,
-        pos,
-        ref,
-        alt,
-        altIndex,
-        originalRecordId: recordId,
-        originalLine: line,
-        originalRecord,
-        originalGenotypes,
-        genotypes: new Map(
-          [...originalGenotypes].map(([sample, gt]) => [sample, projectGenotype(gt, altIndex)])
-        ),
-      },
-    ];
+    /** @type {Map<string,string>} */
+    const genotypes = new Map();
+    for (const [sample, gt] of originalGenotypes) {
+      genotypes.set(sample, projectGenotype(gt, altIndex));
+    }
+    return {
+      key,
+      chrom,
+      pos,
+      ref,
+      alt,
+      altIndex,
+      originalRecordId: recordId,
+      originalLine: line,
+      originalRecord,
+      originalGenotypes,
+      genotypes,
+    };
   });
 }
 
@@ -139,6 +148,8 @@ async function* iterateVcfRecords(filePath) {
   const headerLines = [];
   /** @type {InstanceType<typeof VCF>|undefined} */
   let parser;
+  /** @type {string[]|undefined} */
+  let samples;
   let lineNumber = 0;
   let records = 0;
   try {
@@ -150,12 +161,14 @@ async function* iterateVcfRecords(filePath) {
         continue;
       }
       if (!headerLines.length) throw new Error('No header lines found in VCF file');
-      parser ||= new VCF({ header: headerLines.join('\n') });
-      const samples = samplesFromHeader(headerLines);
+      if (!parser) {
+        parser = new VCF({ header: headerLines.join('\n') });
+        samples = samplesFromHeader(headerLines);
+      }
       const recordId = `line:${lineNumber}`;
-      const entries = parseEntries(parser, line, recordId, samples);
+      const entries = parseEntries(parser, line, recordId, samples || []);
       records++;
-      yield { headerLines, samples, recordId, originalLine: line, entries };
+      yield { headerLines, samples: samples || [], recordId, originalLine: line, entries };
     }
     if (!headerLines.length) throw new Error('No header lines found in VCF file');
     if (!records)

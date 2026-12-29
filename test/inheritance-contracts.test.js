@@ -288,4 +288,161 @@ describe('Inheritance family contracts', () => {
       'dominant'
     );
   });
+
+  describe('clinical pedigree and scoring regression contracts', () => {
+    it('handles array annotation.gene_symbol written by scoring (e.g. nephro_variant_score)', () => {
+      const annotations = [
+        { variantKey: '1-100-A-G', gene_symbol: ['ABCA4', 'GENE2'] },
+        { variantKey: '1-200-C-T', gene_symbol: ['ABCA4'] },
+      ];
+      const genotypes = new Map([
+        ['1-100-A-G', trio('0/1', '0/0', '0/1')],
+        ['1-200-C-T', trio('0/1', '0/1', '0/0')],
+      ]);
+      const results = analyzeInheritanceForSample(annotations, genotypes, pedigree, null);
+      assert.equal(results.get('1-100-A-G').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(results.get('1-200-C-T').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(results.get('1-100-A-G').compHetDetails.geneSymbol, 'ABCA4');
+    });
+
+    it('rejects autosomal_recessive when an unaffected sibling is homozygous ALT', () => {
+      const ped = parsePedigreeText(
+        'F1 dad 0 0 1 1\nF1 mom 0 0 2 1\nF1 child dad mom 1 2\nF1 sib dad mom 2 1\n'
+      );
+      const callMap = new Map([
+        ['dad', '0/1'],
+        ['mom', '0/1'],
+        ['child', '1/1'],
+        ['sib', '1/1'],
+      ]);
+      assert.equal(checkSegregation('autosomal_recessive', callMap, ped), 'does_not_segregate');
+      const result = analyzeInheritanceForSample(
+        [{ variantKey: '1-100-A-G' }],
+        new Map([['1-100-A-G', callMap]]),
+        ped,
+        null
+      ).get('1-100-A-G');
+      assert.notEqual(result.prioritizedPattern, 'autosomal_recessive');
+      assert.ok(!result.possiblePatterns.includes('autosomal_recessive'));
+    });
+
+    it('is PED-order independent for de_novo when another affected sibling lacks the variant', () => {
+      const pedA = parsePedigreeText(
+        'F1 dad 0 0 1 1\nF1 mom 0 0 2 1\nF1 c1 dad mom 1 2\nF1 c2 dad mom 2 2\n'
+      );
+      const pedB = parsePedigreeText(
+        'F1 dad 0 0 1 1\nF1 mom 0 0 2 1\nF1 c2 dad mom 2 2\nF1 c1 dad mom 1 2\n'
+      );
+      const callMap = new Map([
+        ['dad', '0/0'],
+        ['mom', '0/0'],
+        ['c1', '0/1'],
+        ['c2', '0/0'],
+      ]);
+      const resA = analyzeInheritanceForSample(
+        [{ variantKey: '1-100-A-G' }],
+        new Map([['1-100-A-G', callMap]]),
+        pedA,
+        null
+      ).get('1-100-A-G');
+      const resB = analyzeInheritanceForSample(
+        [{ variantKey: '1-100-A-G' }],
+        new Map([['1-100-A-G', callMap]]),
+        pedB,
+        null
+      ).get('1-100-A-G');
+      assert.deepEqual(resA, resB);
+      assert.equal(resA.prioritizedPattern, 'incomplete_segregation');
+      assert.ok(!resA.possiblePatterns.includes('de_novo'));
+    });
+
+    it('rejects compound_heterozygous when an unaffected sibling carries both alleles or a parent is 1/1', () => {
+      const ped = parsePedigreeText(
+        'F1 dad 0 0 1 1\nF1 mom 0 0 2 1\nF1 c1 dad mom 1 2\nF1 unaffSib dad mom 2 1\n'
+      );
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'ABCA4' },
+        { variantKey: '1-200-C-T', gene_symbol: 'ABCA4' },
+      ];
+      const gtTransUnaff = new Map([
+        [
+          '1-100-A-G',
+          new Map([
+            ['dad', '0/1'],
+            ['mom', '0/0'],
+            ['c1', '0/1'],
+            ['unaffSib', '0/1'],
+          ]),
+        ],
+        [
+          '1-200-C-T',
+          new Map([
+            ['dad', '0/0'],
+            ['mom', '0/1'],
+            ['c1', '0/1'],
+            ['unaffSib', '0/1'],
+          ]),
+        ],
+      ]);
+      const resUnaff = analyzeInheritanceForSample(anns, gtTransUnaff, ped, null);
+      assert.notEqual(resUnaff.get('1-100-A-G').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(resUnaff.get('1-100-A-G').compHetDetails, undefined);
+
+      const gtHomParent = new Map([
+        ['1-100-A-G', trio('0/1', '0/0', '1/1')],
+        ['1-200-C-T', trio('0/1', '0/1', '0/0')],
+      ]);
+      const resHomParent = analyzeInheritanceForSample(anns, gtHomParent, pedigree, null);
+      assert.notEqual(resHomParent.get('1-100-A-G').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(resHomParent.get('1-100-A-G').compHetDetails, undefined);
+    });
+
+    it('does not mark compound_heterozygous as segregating candidate when another affected sibling is 0/0', () => {
+      const ped = parsePedigreeText(
+        'F1 dad 0 0 1 1\nF1 mom 0 0 2 1\nF1 c1 dad mom 1 2\nF1 c2 dad mom 2 2\n'
+      );
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'ABCA4' },
+        { variantKey: '1-200-C-T', gene_symbol: 'ABCA4' },
+      ];
+      const gt = new Map([
+        [
+          '1-100-A-G',
+          new Map([
+            ['dad', '0/1'],
+            ['mom', '0/0'],
+            ['c1', '0/1'],
+            ['c2', '0/0'],
+          ]),
+        ],
+        [
+          '1-200-C-T',
+          new Map([
+            ['dad', '0/0'],
+            ['mom', '0/1'],
+            ['c1', '0/1'],
+            ['c2', '0/0'],
+          ]),
+        ],
+      ]);
+      const res = analyzeInheritanceForSample(anns, gt, ped, null).get('1-100-A-G');
+      assert.equal(res.prioritizedPattern, 'incomplete_segregation');
+      assert.notEqual(res.segregationStatus.compound_heterozygous, 'segregates');
+      assert.notEqual(res.compHetDetails?.isCandidate, true);
+    });
+
+    it('uses the resolved pedigree index for Pass 2 when sampleMap.index is unlisted', () => {
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'ABCA4' },
+        { variantKey: '1-200-C-T', gene_symbol: 'ABCA4' },
+      ];
+      const gt = new Map([
+        ['1-100-A-G', trio('0/1', '0/0', '0/1')],
+        ['1-200-C-T', trio('0/1', '0/1', '0/0')],
+      ]);
+      const res = analyzeInheritanceForSample(anns, gt, pedigree, { index: 'unlisted' });
+      assert.equal(res.get('1-100-A-G').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(res.get('1-200-C-T').prioritizedPattern, 'compound_heterozygous');
+    });
+  });
 });

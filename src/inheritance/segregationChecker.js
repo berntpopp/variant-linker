@@ -8,7 +8,7 @@
 
 const debug = require('debug')('variant-linker:inheritance:segregation');
 const debugDetailed = require('debug')('variant-linker:detailed');
-const { isVariant, isRef, isMissing } = require('./genotypeUtils');
+const { isVariant, isRef, isMissing, isHomAlt } = require('./genotypeUtils');
 
 /**
  * Checks if a variant segregates according to a given pattern within a pedigree.
@@ -76,6 +76,7 @@ function checkSegregation(pattern, genotypes, pedigreeData) {
   let affectedLackVariantCount = 0;
   let affectedMissingGtCount = 0;
   let unaffectedHaveVariantCount = 0;
+  let unaffectedHomAltCount = 0;
 
   for (const { gt } of affectedWithGenotype) {
     if (isVariant(gt)) {
@@ -90,6 +91,7 @@ function checkSegregation(pattern, genotypes, pedigreeData) {
   for (const { gt } of unaffectedWithGenotype) {
     if (isVariant(gt)) {
       unaffectedHaveVariantCount++;
+      if (isHomAlt(gt)) unaffectedHomAltCount++;
     }
   }
 
@@ -112,45 +114,35 @@ function checkSegregation(pattern, genotypes, pedigreeData) {
     return 'does_not_segregate';
   }
 
+  // Condition 1b: For autosomal recessive, an unaffected homozygous-ALT individual rules out segregation.
+  if (pattern === 'autosomal_recessive' && unaffectedHomAltCount > 0) {
+    debug(
+      `${pattern} does not segregate: ${unaffectedHomAltCount} unaffected individual(s) ` +
+        `are homozygous alternate.`
+    );
+    debugDetailed(`--- Exiting checkSegregation. Result: does_not_segregate ---`);
+    return 'does_not_segregate';
+  }
+
   // Condition 2: Check for incomplete penetrance (unaffected with variant)
-  // For stricter segregation (esp. dominant), this could be 'does_not_segregate'.
-  // Report 'segregates' if Condition 1 is false, but note penetrance.
   if (unaffectedHaveVariantCount > 0) {
     debug(
       `Potential incomplete penetrance for ${pattern}: ` +
         `${unaffectedHaveVariantCount} unaffected individual(s) have the variant.`
     );
-    // Decide if this breaks segregation based on strictness required.
-    // For now, allow segregation if affected individuals have the variant.
-    // Consider adding a different status like 'segregates_with_incomplete_penetrance'?
   }
 
-  // Condition 3: Do all genotyped affected individuals have the variant?
-  // (Requires at least one affected to have variant and none to lack it)
-  // We already checked affectedLackVariantCount == 0
-  if (affectedHaveVariantCount > 0) {
-    // Missing genotypes in affected: less certain but possible.
-    if (affectedMissingGtCount > 0) {
-      debug(
-        `${pattern} likely segregates, but ${affectedMissingGtCount} affected individual(s) ` +
-          `have missing genotypes.`
-      );
-    } else {
-      debug(`${pattern} segregates consistently with disease status.`);
-    }
-    debugDetailed(`--- Exiting checkSegregation. Result: segregates ---`);
-    return 'segregates';
+  // Condition 3: All genotyped affected individuals have the variant
+  if (affectedMissingGtCount > 0) {
+    debug(
+      `${pattern} likely segregates, but ${affectedMissingGtCount} affected individual(s) ` +
+        `have missing genotypes.`
+    );
+  } else {
+    debug(`${pattern} segregates consistently with disease status.`);
   }
-
-  // Fallback: No affected had variant (implies all missing GT)
-  // or other conditions weren't met. This was covered by hasAnyAffectedGenotype check earlier.
-  // Unreachable if hasAnyAffectedGenotype=true and affectedLackVariantCount=0
-  // Add a safeguard log.
-  debug(
-    `Segregation unclear for ${pattern}. Have=${affectedHaveVariantCount}, ` +
-      `Lack=${affectedLackVariantCount}, HasGT=${hasAnyAffectedGenotype}`
-  );
-  return 'unknown_missing_data'; // Default to unknown if logic fails
+  debugDetailed(`--- Exiting checkSegregation. Result: segregates ---`);
+  return affectedHaveVariantCount > 0 ? 'segregates' : 'unknown_missing_data';
 }
 
 module.exports = {

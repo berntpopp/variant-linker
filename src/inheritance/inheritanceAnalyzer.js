@@ -19,6 +19,39 @@ const patternPrioritizer = require('./patternPrioritizer');
 const compoundHetAnalyzer = require('./compoundHetAnalyzer');
 const { getChromosomeType, isMale } = require('./pedigreeUtils');
 
+const WEAK_PATTERNS = new Set([
+  'unknown',
+  'reference',
+  'dominant',
+  'homozygous',
+  'potential_x_linked',
+  'non_mendelian',
+  'autosomal_dominant',
+  'x_linked_dominant',
+  'autosomal_recessive_possible',
+  'x_linked_recessive_possible',
+  'x_linked_dominant_possible',
+  'de_novo_candidate',
+  'compound_heterozygous_possible',
+  'compound_heterozygous_possible_missing_parents',
+  'compound_heterozygous_possible_no_pedigree',
+  'compound_heterozygous_possible_missing_parent_genotypes',
+]);
+
+const PATTERNS_TO_SKIP_SEG_CHECK = new Set([
+  'unknown',
+  'reference',
+  'dominant',
+  'homozygous',
+  'potential_x_linked',
+  'non_mendelian',
+  'autosomal_recessive_possible',
+  'x_linked_recessive_possible',
+  'x_linked_dominant_possible',
+  'compound_heterozygous_possible',
+  'de_novo_candidate',
+]);
+
 /**
  * @param {import('../dataTypes').Annotation} annotation - Annotation with a CHR-POS-REF-ALT variantKey.
  * @returns {{chrom: string, pos: number|string|undefined, assembly: unknown}} Variant position.
@@ -99,7 +132,7 @@ function _determineIndexSampleId(genotypesMap, pedigreeData, sampleMap) {
  * @param {import('../dataTypes').Pedigree} pedigreeData - Parsed pedigree data.
  * @param {string|null} indexSampleId - Index sample ID.
  * @param {Map<string, Map<string, string>>} genotypesMap - Map of variant keys to genotype maps.
- * @returns {import('../dataTypes').Pedigree} Members of the index family.
+ * @returns {{family: import('../dataTypes').Pedigree, indexSampleId: string|null}} Members of the index family and resolved index ID.
  * @private
  */
 function _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap) {
@@ -107,7 +140,7 @@ function _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap) {
   const index = pedigreeData.has(indexSampleId || '')
     ? indexSampleId
     : _determineIndexSampleId(genotypesMap, pedigreeData, null);
-  if (!index || !pedigreeData.has(index)) return pedigreeData;
+  if (!index || !pedigreeData.has(index)) return { family: pedigreeData, indexSampleId };
   const familyId = pedigreeData.get(index)?.familyId;
   const family = new Map([...pedigreeData].filter(([, member]) => member.familyId === familyId));
   const genotyped = genotypesMap.values().next().value;
@@ -123,14 +156,13 @@ function _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap) {
         'Run each family separately with its own PED file.'
     );
   }
-  return family;
+  return { family, indexSampleId: index };
 }
 
 /**
  * Groups variant annotations by gene symbol.
- * Extracts the gene symbol from the first transcript consequence found,
- * with fallback to top-level gene_symbol if available.
- * Assigns a placeholder if no gene symbol can be determined.
+ * Extracts gene symbols from transcript consequences and top-level `gene_symbol`
+ * (supporting both string and array forms produced by scoring models).
  *
  * @param {import('../dataTypes').Annotation[]} annotations - Variant annotation objects with `variantKey`.
  * @returns {Map<string, import('../dataTypes').Annotation[]>} Map of gene symbols to their variant annotations.
@@ -140,6 +172,8 @@ function _groupAnnotationsByGene(annotations) {
   debugDetailed(`--- Grouping ${annotations?.length || 0} annotations by gene ---`);
   /** @type {Map<string,import('../dataTypes').Annotation[]>} */
   const geneVariantsMap = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const seenKeysByGene = new Map();
 
   if (!annotations || !Array.isArray(annotations)) {
     debugDetailed('  No annotations provided for gene grouping.');
@@ -152,17 +186,34 @@ function _groupAnnotationsByGene(annotations) {
       continue;
     }
 
-    const genes = new Set(
-      (annotation.transcript_consequences || [])
-        .map((cons) => cons.gene_symbol || cons.gene_id)
-        .filter(Boolean)
-    );
-    if (annotation.gene_symbol) genes.add(annotation.gene_symbol);
+    /** @type {Set<string>} */
+    const genes = new Set();
+    for (const cons of annotation.transcript_consequences || []) {
+      const symbol = cons.gene_symbol || cons.gene_id;
+      if (typeof symbol === 'string' && symbol) genes.add(symbol);
+    }
+    const topGene = /** @type {unknown} */ (annotation.gene_symbol);
+    if (typeof topGene === 'string' && topGene) {
+      genes.add(topGene);
+    } else if (Array.isArray(topGene)) {
+      for (const symbol of topGene) {
+        if (typeof symbol === 'string' && symbol) genes.add(symbol);
+      }
+    }
+
     for (const geneSymbol of genes) {
-      if (!geneSymbol) continue;
-      if (!geneVariantsMap.has(geneSymbol)) geneVariantsMap.set(geneSymbol, []);
-      const group = geneVariantsMap.get(geneSymbol) || [];
-      if (!group.some((item) => item.variantKey === annotation.variantKey)) group.push(annotation);
+      let seen = seenKeysByGene.get(geneSymbol);
+      let group = geneVariantsMap.get(geneSymbol);
+      if (!seen || !group) {
+        seen = new Set();
+        group = [];
+        seenKeysByGene.set(geneSymbol, seen);
+        geneVariantsMap.set(geneSymbol, group);
+      }
+      if (!seen.has(annotation.variantKey)) {
+        seen.add(annotation.variantKey);
+        group.push(annotation);
+      }
     }
   }
 
@@ -184,19 +235,26 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
     return; // Nothing to merge
   }
 
-  // ** Added more detailed logging **
   debugDetailed(
     `  Merging CompHet for ${geneSymbol}:
      Confirmed=${compHetResult.isCompHet}, Possible=${compHetResult.isPossible},
      Pattern=${compHetResult.pattern}`
   );
 
+  const paternalSet = new Set(compHetResult.paternalVariantKeys);
+  const maternalSet = new Set(compHetResult.maternalVariantKeys);
+  const ambiguousSet = new Set(compHetResult.ambiguousVariantKeys);
+  const partnerSets = { paternalSet, maternalSet };
+
   for (const variantKey of compHetResult.variantKeys) {
     if (inheritanceResults.has(variantKey)) {
       const currentResult = inheritanceResults.get(variantKey);
       if (!currentResult) continue;
+      const failedSegregation =
+        currentResult.prioritizedPattern === 'incomplete_segregation' ||
+        Object.values(currentResult.segregationStatus || {}).includes('does_not_segregate');
       const confirmedForVariant =
-        compHetResult.isCompHet && !compHetResult.ambiguousVariantKeys.includes(variantKey);
+        !failedSegregation && compHetResult.isCompHet && !ambiguousSet.has(variantKey);
       const compHetPattern = confirmedForVariant
         ? compHetResult.pattern
         : compHetResult.pattern.replace(
@@ -209,47 +267,12 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
 
       // Determine if CompHet pattern should override the current pattern
       let newPrioritizedPattern = currentResult.prioritizedPattern;
-      const strongPatterns = [
-        'de_novo',
-        'autosomal_recessive',
-        'x_linked_recessive',
-        'compound_heterozygous', // Confirmed CompHet itself is strong
-      ];
-      const weakPatterns = [
-        'unknown', // Covers many unknown_* states
-        'reference',
-        'dominant',
-        'homozygous',
-        'potential_x_linked',
-        'non_mendelian',
-        'autosomal_dominant', // Can be overridden by confirmed CompHet
-        'x_linked_dominant', // Same, for two X variants in a female
-        // Add other potential initial patterns if needed
-        'autosomal_dominant_possible',
-        'autosomal_recessive_possible',
-        'x_linked_recessive_possible',
-        'x_linked_dominant_possible',
-        'de_novo_candidate',
-        // Explicitly add possible CompHet patterns as weak so confirmed can override
-        'compound_heterozygous_possible',
-        'compound_heterozygous_possible_missing_parents',
-        'compound_heterozygous_possible_no_pedigree',
-        'compound_heterozygous_possible_missing_parent_genotypes',
-      ];
-
       const isCurrentWeak =
-        weakPatterns.includes(currentResult.prioritizedPattern) ||
+        WEAK_PATTERNS.has(currentResult.prioritizedPattern) ||
         currentResult.prioritizedPattern.startsWith('unknown_');
-      const isCurrentStrong = strongPatterns.includes(currentResult.prioritizedPattern);
 
-      debugDetailed(
-        `    Variant ${variantKey}:
-         isCurrentWeak=${isCurrentWeak}, isCurrentStrong=${isCurrentStrong}`
-      );
-
-      if (confirmedForVariant) {
-        // Confirmed CompHet overrides weak patterns and autosomal_dominant, but not other strong patterns
-        if (isCurrentWeak || currentResult.prioritizedPattern === 'autosomal_dominant') {
+      if (!failedSegregation && confirmedForVariant) {
+        if (isCurrentWeak) {
           debugDetailed(
             `    -> Overriding '${newPrioritizedPattern}' with confirmed 'compound_heterozygous'`
           );
@@ -259,15 +282,12 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
             `    -> Keeping strong pattern '${newPrioritizedPattern}' despite confirmed CompHet`
           );
         }
-      } else if (compHetResult.isPossible) {
-        // isPossible = true, isCompHet = false
-        // Possible CompHet overrides only weak or unknown patterns
+      } else if (!failedSegregation && compHetResult.isPossible) {
         if (isCurrentWeak) {
           debugDetailed(
             `    -> Overriding weak pattern '${newPrioritizedPattern}' with possible CompHet ` +
               `'${compHetPattern}'`
           );
-          // Use the specific 'possible' pattern from the compHetResult
           newPrioritizedPattern = compHetPattern;
         } else {
           debugDetailed(
@@ -278,27 +298,34 @@ function _mergeCompHetResults(inheritanceResults, geneSymbol, compHetResult) {
 
       // Add CompHet details
       const compHetDetails = {
-        isCandidate: confirmedForVariant, // isCandidate true only if confirmed
-        isPossible: compHetResult.isPossible,
+        isCandidate: confirmedForVariant,
+        isPossible: !failedSegregation && compHetResult.isPossible,
         geneSymbol,
-        // List partners involved in this specific CompHet finding
-        partnerVariantKeys: compoundHetAnalyzer.getPartnerKeys(compHetResult, variantKey),
-        // Include PoO info if available from compHetResult
-        likelyPaternalKeys: compHetResult.paternalVariantKeys, // Keep original keys here
+        partnerVariantKeys: compoundHetAnalyzer.getPartnerKeys(
+          compHetResult,
+          variantKey,
+          partnerSets
+        ),
+        likelyPaternalKeys: compHetResult.paternalVariantKeys,
         likelyMaternalKeys: compHetResult.maternalVariantKeys,
         ambiguousKeys: compHetResult.ambiguousVariantKeys,
       };
 
-      // Update the result object
+      const compHetSegregation = failedSegregation
+        ? { [compHetPattern]: 'does_not_segregate' }
+        : confirmedForVariant
+          ? { compound_heterozygous: 'segregates' }
+          : compHetResult.isPossible
+            ? { [compHetPattern]: 'unknown' }
+            : {};
+
       const enhancedResult = {
         ...currentResult,
-        prioritizedPattern: newPrioritizedPattern, // Use the potentially updated pattern
+        prioritizedPattern: newPrioritizedPattern,
         possiblePatterns: [...new Set([...(currentResult.possiblePatterns || []), compHetPattern])],
-        // Add/overwrite segregation status for comphet patterns
         segregationStatus: {
           ...currentResult.segregationStatus,
-          ...(confirmedForVariant && { compound_heterozygous: 'segregates' }), // Assume segregates if confirmed
-          ...(compHetResult.isPossible && !confirmedForVariant && { [compHetPattern]: 'unknown' }), // Status for possible is unknown
+          ...compHetSegregation,
         },
         compHetDetails:
           currentResult.compHetDetails?.isCandidate && !confirmedForVariant
@@ -383,9 +410,11 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
   }
 
   // Determine the index sample ID (crucial for CompHet analysis)
-  const indexSampleId = _determineIndexSampleId(genotypesMap, pedigreeData, sampleMap);
+  let indexSampleId = _determineIndexSampleId(genotypesMap, pedigreeData, sampleMap);
   if (pedigreeData?.size) {
-    pedigreeData = _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap);
+    const selected = _selectIndexFamily(pedigreeData, indexSampleId, genotypesMap);
+    pedigreeData = selected.family;
+    indexSampleId = selected.indexSampleId;
   }
 
   // --- Pass 1: Initial Pattern Deduction, Segregation, and Prioritization per Variant ---
@@ -431,39 +460,34 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
         sampleMap,
         _variantInfo(annotation)
       );
-      debugDetailed(`  <-- deduceInheritancePatterns result: ${JSON.stringify(possiblePatterns)}`);
+      if (debugDetailed.enabled) {
+        debugDetailed(
+          `  <-- deduceInheritancePatterns result: ${JSON.stringify(possiblePatterns)}`
+        );
+      }
 
       // 2. Check Segregation (if pedigree data available)
       let segregationResults = null;
       if (pedigreeData && pedigreeData.size > 0 && possiblePatterns.length > 0) {
         debugDetailed(`  --> Checking segregation for ${possiblePatterns.length} patterns...`);
         segregationResults = new Map();
+        /** @type {Record<string, string>} */
+        const cachedSegregation = {};
         for (const pattern of possiblePatterns) {
-          // ** Refined list of patterns to skip segregation check for **
-          const patternsToSkipSegCheck = [
-            'unknown',
-            'reference',
-            'dominant',
-            'homozygous',
-            'potential_x_linked',
-            'non_mendelian',
-            'autosomal_dominant_possible',
-            'autosomal_recessive_possible',
-            'x_linked_recessive_possible',
-            'x_linked_dominant_possible',
-            'compound_heterozygous_possible', // Also skip possible CompHet patterns
-            'de_novo_candidate',
-          ];
-
-          // Check if pattern itself or starts with a skippable prefix (e.g., unknown_, error_)
           const shouldSkip =
-            patternsToSkipSegCheck.includes(pattern) ||
+            PATTERNS_TO_SKIP_SEG_CHECK.has(pattern) ||
             pattern.startsWith('error_') ||
             pattern.startsWith('unknown_') ||
-            pattern.startsWith('compound_heterozygous_possible'); // Catch all possible CompHet variants
+            pattern.startsWith('compound_heterozygous_possible');
 
           if (shouldSkip) {
             debugDetailed(`    Skipping segregation check for non-definitive pattern: ${pattern}`);
+            continue;
+          }
+
+          const bucket = pattern === 'autosomal_recessive' ? 'ar' : 'default';
+          if (cachedSegregation[bucket] !== undefined) {
+            segregationResults.set(pattern, cachedSegregation[bucket]);
             continue;
           }
 
@@ -472,6 +496,7 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
               `    ---> Calling segregationChecker.checkSegregation for pattern: ${pattern}...`
             );
             const status = segregationChecker.checkSegregation(pattern, genotypes, pedigreeData);
+            cachedSegregation[bucket] = status;
             segregationResults.set(pattern, status);
             debugDetailed(`    <--- checkSegregation result: ${status}`);
           } catch (segError) {
@@ -551,12 +576,6 @@ function analyzeInheritanceForSample(annotations, genotypesMap, pedigreeData, sa
   } else {
     debugDetailed(`Analyzing ${geneVariantsMap.size} gene groups for compound heterozygosity...`);
     for (const [geneSymbol, geneVariants] of geneVariantsMap.entries()) {
-      // ** Skip placeholder gene groups **
-      if (geneSymbol.startsWith('NO_GENE_')) {
-        debugDetailed(`  Skipping placeholder gene group ${geneSymbol} for CompHet.`);
-        continue;
-      }
-
       if (geneVariants.length < 2) {
         debugDetailed(`  Skipping gene ${geneSymbol} - only ${geneVariants.length} variant(s).`);
         continue;

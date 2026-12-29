@@ -2,9 +2,7 @@
 
 /**
  * @fileoverview Converts VCF notation into Ensembl region/allele format.
- * Also provides a stub for converting Ensembl region format back to VCF.
  * Supports SNV, deletion, insertion, MNP, and complex indels.
- * Note: Converting from Ensembl to VCF requires reference sequence information.
  * @module convertVcfToEnsemblFormat
  */
 
@@ -134,8 +132,8 @@ function convertVcfToEnsemblFormat(vcf) {
         // Deletion
         allele = '-';
       } else {
-        // Otherwise, return the full ALT allele.
-        allele = alt;
+        // Complex substitution: emit trimmed ALT matching the trimmed coordinates.
+        allele = trimmedAlt;
       }
     }
 
@@ -147,24 +145,6 @@ function convertVcfToEnsemblFormat(vcf) {
   }
 }
 
-/**
- * Placeholder function for converting Ensembl region format back to VCF format.
- *
- * Converting from Ensembl format (e.g. "chr:start-end:strand" and variant allele)
- * back to VCF format requires knowledge of the reference allele, which is not available
- * in the Ensembl input alone. Additional reference sequence information is required.
- *
- * @param {string} ensemblInput - The Ensembl region input string.
- * @throws {Error} Always throws an error indicating that conversion to VCF is not supported.
- */
-function convertEnsemblToVcfFormat(ensemblInput) {
-  void ensemblInput;
-  throw new Error(
-    'Conversion from Ensembl format to VCF format is not supported without reference sequence information.'
-  );
-}
-
 module.exports = {
   convertVcfToEnsemblFormat,
-  convertEnsemblToVcfFormat,
 };

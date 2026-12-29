@@ -166,8 +166,8 @@ describe('pedReader', function () {
     });
 
     it('should handle invalid sex and affected status codes by defaulting to 0', async function () {
-      // Mock PED file with invalid codes
-      const pedWithInvalidCodes = 'FAM1\tSAMPLE1\t0\t0\t3\t4\n'; // Invalid sex (3) and affected status (4)
+      // Mock PED file with invalid codes including trailing garbage and PLINK -9
+      const pedWithInvalidCodes = 'FAM1\tSAMPLE1\t0\t0\t3\t4\nFAM1\tSAMPLE2\t0\t0\t1abc\t-9\n';
 
       sandbox.stub(fs, 'access').resolves();
       sandbox.stub(fs, 'readFile').resolves(pedWithInvalidCodes);
@@ -182,6 +182,25 @@ describe('pedReader', function () {
         sex: 0, // Should default to 0 for invalid
         affectedStatus: 0, // Should default to 0 for invalid
       });
+      expect(result.get('SAMPLE2')).to.deep.equal({
+        familyId: 'FAM1',
+        fatherId: '0',
+        motherId: '0',
+        sex: 0,
+        affectedStatus: 0,
+      });
+    });
+
+    it('should reject duplicate sample IDs within the same family', async function () {
+      const duplicateSameFamily = 'FAM1\tCHILD\tDAD\tMOM\t1\t2\nFAM1\tCHILD\t0\t0\t2\t1\n';
+      sandbox.stub(fs, 'readFile').resolves(duplicateSameFamily);
+
+      try {
+        await readPedigree('/path/to/dup.ped');
+        expect.fail('Should have thrown an error');
+      } catch (err) {
+        expect(err.message).to.include('Duplicate sample ID "CHILD"');
+      }
     });
 
     it('should throw an error if the file does not exist', async function () {

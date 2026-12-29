@@ -7,7 +7,7 @@
  */
 
 const debugDetailed = require('debug')('variant-linker:detailed');
-const { isHet, isVariant, isRef, isMissing } = require('./genotypeUtils'); // isRef added
+const { isHet, isHomAlt, isVariant, isRef, isMissing } = require('./genotypeUtils');
 
 /**
  * Analyzes a set of variants within the same gene (for a specific index sample)
@@ -47,8 +47,21 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
     return null;
   }
 
+  // Collect unaffected family members (used to exclude recessive variants that are hom-alt
+  // or trans-compound-het in an unaffected individual).
+  /** @type {string[]} */
+  const unaffectedIds = [];
+  if (pedigreeData && pedigreeData.size > 0) {
+    for (const [sampleId, member] of pedigreeData.entries()) {
+      if (sampleId !== indexSampleId && Number(member.affectedStatus) === 1) {
+        unaffectedIds.push(sampleId);
+      }
+    }
+  }
+
   // --- Find Heterozygous Variants in Index ---
-  const hetVariantsInIndex = [];
+  /** @type {string[]} */
+  const hetVariantKeys = [];
   for (const variant of geneVariants) {
     const variantKey = variant.variantKey; // Assuming variantKey is added during processing
     if (!variantKey) {
@@ -72,10 +85,16 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
 
     const indexGt = variantGenotypes.get(indexSampleId);
     if (isHet(indexGt)) {
+      if (unaffectedIds.some((id) => isHomAlt(variantGenotypes.get(id)))) {
+        debugDetailed(
+          `  CompHet: Skipping ${variantKey} - an unaffected family member is homozygous ALT.`
+        );
+        continue;
+      }
       debugDetailed(
         `  CompHet: Index ${indexSampleId} is Het ('${indexGt}') for variant ${variantKey}`
       );
-      hetVariantsInIndex.push({ ...variant, variantKey }); // Store a copy
+      hetVariantKeys.push(variantKey);
     } else {
       debugDetailed(
         `  CompHet: Index ${indexSampleId} not het ('${indexGt}') for variant ${variantKey}`
@@ -84,11 +103,11 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   }
 
   // Need at least two heterozygous variants in index for CompHet
-  if (hetVariantsInIndex.length < 2) {
-    debugDetailed(`--- Exiting: Not enough het variants (${hetVariantsInIndex.length})`);
+  if (hetVariantKeys.length < 2) {
+    debugDetailed(`--- Exiting: Not enough het variants (${hetVariantKeys.length})`);
     return null;
   }
-  debugDetailed(`  CompHet: Found ${hetVariantsInIndex.length} het variants.`);
+  debugDetailed(`  CompHet: Found ${hetVariantKeys.length} het variants.`);
 
   // --- Initialize Result Object ---
   /** @type {import('../dataTypes').CompoundHetResult} */
@@ -96,7 +115,7 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
     isCompHet: false,
     isPossible: true, // It's possible if we have >= 2 het variants in index
     pattern: 'compound_heterozygous_possible', // Default to possible
-    variantKeys: hetVariantsInIndex.map((v) => v.variantKey),
+    variantKeys: hetVariantKeys,
     paternalVariantKeys: [],
     maternalVariantKeys: [],
     ambiguousVariantKeys: [],
@@ -106,7 +125,9 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   if (!pedigreeData || pedigreeData.size === 0) {
     debugDetailed(`  CompHet: No pedigree data. Cannot confirm. Marking as 'possible'.`);
     result.pattern = 'compound_heterozygous_possible_no_pedigree';
-    debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+    if (debugDetailed.enabled) {
+      debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+    }
     return result;
   }
 
@@ -126,12 +147,14 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   if (!fatherId || !motherId || !hasValidParents) {
     debugDetailed(`  CompHet: No valid parent info for index ${indexSampleId}.`);
     result.pattern = 'compound_heterozygous_possible_missing_parents';
-    debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+    if (debugDetailed.enabled) {
+      debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+    }
     return result;
   }
 
   // Check if parents have genotypes available (check first variant for presence)
-  const firstVariantKey = hetVariantsInIndex[0].variantKey;
+  const firstVariantKey = hetVariantKeys[0];
   const firstVariantGenotypes = genotypesMap.get(firstVariantKey);
   const fatherHasGenotype = firstVariantGenotypes?.has(fatherId);
   const motherHasGenotype = firstVariantGenotypes?.has(motherId);
@@ -139,7 +162,9 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   if (!fatherHasGenotype || !motherHasGenotype) {
     debugDetailed(`  CompHet: Missing parent genotype data.`);
     result.pattern = 'compound_heterozygous_possible_missing_parent_genotypes';
-    debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+    if (debugDetailed.enabled) {
+      debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+    }
     return result;
   }
 
@@ -147,12 +172,17 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   debugDetailed(
     `  CompHet: Parents found - Father=${fatherId}, Mother=${motherId}. Checking inheritance...`
   );
-  for (const variant of hetVariantsInIndex) {
-    const variantKey = variant.variantKey;
-    const variantGenotypes = genotypesMap.get(variantKey); // Should exist
+  /** @type {Set<string>} */
+  const paternalSet = new Set();
+  /** @type {Set<string>} */
+  const maternalSet = new Set();
+  /** @type {Set<string>} */
+  const ambiguousSet = new Set();
 
+  for (const variantKey of hetVariantKeys) {
+    const variantGenotypes = genotypesMap.get(variantKey); // Should exist
     if (!variantGenotypes) continue;
-    // Get parent genotypes (should exist based on check above)
+
     const fatherGt = variantGenotypes.get(fatherId);
     const motherGt = variantGenotypes.get(motherId);
     debugDetailed(
@@ -163,48 +193,79 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
     const motherIsVariant = isVariant(motherGt);
     const fatherIsRef = isRef(fatherGt);
     const motherIsRef = isRef(motherGt);
-    const fatherIsMissing = isMissing(fatherGt);
-    const motherIsMissing = isMissing(motherGt);
 
     // Determine Parent of Origin (PoO)
     if (fatherIsVariant && motherIsRef) {
-      // Clearly Paternal
       debugDetailed(`      -> Variant ${variantKey} from father (pat variant, mat ref).`);
-      result.paternalVariantKeys.push(variantKey);
+      paternalSet.add(variantKey);
     } else if (motherIsVariant && fatherIsRef) {
-      // Clearly Maternal
       debugDetailed(`      -> Variant ${variantKey} from mother (mat variant, pat ref).`);
-      result.maternalVariantKeys.push(variantKey);
-    } else if (fatherIsVariant && motherIsMissing) {
-      // Possibly Paternal
-      debugDetailed(`      -> Variant ${variantKey} likely from father (mat GT missing).`);
-      result.ambiguousVariantKeys.push(variantKey); // Mark as ambiguous
-    } else if (motherIsVariant && fatherIsMissing) {
-      // Possibly Maternal
-      debugDetailed(`      -> Variant ${variantKey} likely from mother (pat GT missing).`);
-      result.ambiguousVariantKeys.push(variantKey); // Mark as ambiguous
+      maternalSet.add(variantKey);
     } else {
-      // Ambiguous cases: Both variant, Both ref (de novo het?), Both missing, One ref/one missing
       debugDetailed(`      -> ${variantKey} unclear.`);
-      result.ambiguousVariantKeys.push(variantKey);
-      if (fatherIsVariant && motherIsVariant) {
-        debugDetailed('         Both parents have variant.');
-      } else if (fatherIsRef && motherIsRef) {
-        debugDetailed('         No variants in parents.');
-      } else if (fatherIsMissing && motherIsMissing) {
-        debugDetailed('         Both parents missing GT.');
-      } else if ((fatherIsRef && motherIsMissing) || (fatherIsMissing && motherIsRef)) {
-        debugDetailed('         One ref, one missing.');
+      ambiguousSet.add(variantKey);
+      if (debugDetailed.enabled) {
+        const fatherIsMissing = isMissing(fatherGt);
+        const motherIsMissing = isMissing(motherGt);
+        if (fatherIsVariant && motherIsMissing) {
+          debugDetailed(`      -> Variant ${variantKey} likely from father (mat GT missing).`);
+        } else if (motherIsVariant && fatherIsMissing) {
+          debugDetailed(`      -> Variant ${variantKey} likely from mother (pat GT missing).`);
+        } else if (fatherIsVariant && motherIsVariant) {
+          debugDetailed('         Both parents have variant.');
+        } else if (fatherIsRef && motherIsRef) {
+          debugDetailed('         No variants in parents.');
+        } else if (fatherIsMissing && motherIsMissing) {
+          debugDetailed('         Both parents missing GT.');
+        } else if ((fatherIsRef && motherIsMissing) || (fatherIsMissing && motherIsRef)) {
+          debugDetailed('         One ref, one missing.');
+        }
       }
     }
   }
 
-  // Ensure ambiguous list is unique and doesn't contain clearly assigned keys
-  result.ambiguousVariantKeys = [...new Set(result.ambiguousVariantKeys)].filter(
-    (k) => !result.paternalVariantKeys.includes(k) || !result.maternalVariantKeys.includes(k)
-  );
-  result.paternalVariantKeys = [...new Set(result.paternalVariantKeys)];
-  result.maternalVariantKeys = [...new Set(result.maternalVariantKeys)];
+  result.paternalVariantKeys = [...paternalSet];
+  result.maternalVariantKeys = [...maternalSet];
+  result.ambiguousVariantKeys = [...ambiguousSet];
+
+  // Exclude trans pairs co-carried by an unaffected family member (e.g., unaffected sibling).
+  const nonParentUnaffected = unaffectedIds.filter((id) => id !== fatherId && id !== motherId);
+  if (
+    nonParentUnaffected.length > 0 &&
+    result.paternalVariantKeys.length > 0 &&
+    result.maternalVariantKeys.length > 0
+  ) {
+    const validPaternal = new Set();
+    const validMaternal = new Set();
+    for (const patKey of result.paternalVariantKeys) {
+      const patGts = genotypesMap.get(patKey);
+      for (const matKey of result.maternalVariantKeys) {
+        const matGts = genotypesMap.get(matKey);
+        const carriedByUnaffected = nonParentUnaffected.some(
+          (id) => isVariant(patGts?.get(id)) && isVariant(matGts?.get(id))
+        );
+        if (!carriedByUnaffected) {
+          validPaternal.add(patKey);
+          validMaternal.add(matKey);
+        }
+      }
+    }
+    if (validPaternal.size === 0 && result.ambiguousVariantKeys.length === 0) {
+      debugDetailed(
+        `--- Exiting: ${geneSymbol}, all trans pairs are also carried by an unaffected member ---`
+      );
+      return null;
+    }
+    result.paternalVariantKeys = result.paternalVariantKeys.filter((k) => validPaternal.has(k));
+    result.maternalVariantKeys = result.maternalVariantKeys.filter((k) => validMaternal.has(k));
+    result.variantKeys = [
+      ...new Set([
+        ...result.paternalVariantKeys,
+        ...result.maternalVariantKeys,
+        ...result.ambiguousVariantKeys,
+      ]),
+    ];
+  }
 
   debugDetailed(
     `  PoO: Pat=${result.paternalVariantKeys.length}, ` +
@@ -222,7 +283,9 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
     return null;
   }
 
-  debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Exiting: ${geneSymbol}, Result: ${JSON.stringify(result)} ---`);
+  }
   return result;
 }
 
@@ -231,12 +294,18 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
  * there are none, those of unknown origin. Two variants from the same parent are in cis.
  * @param {import('../dataTypes').CompoundHetResult} result - Gene result.
  * @param {string} variantKey - One of result.variantKeys.
+ * @param {{paternalSet?: Set<string>, maternalSet?: Set<string>}} [sets] - Optional O(1) lookup sets.
  * @returns {string[]} Partner variant keys; all confirmed or all possible.
  */
-function getPartnerKeys(result, variantKey) {
+function getPartnerKeys(result, variantKey, sets) {
   const { paternalVariantKeys, maternalVariantKeys, ambiguousVariantKeys } = result;
-  const isPaternal = paternalVariantKeys.includes(variantKey);
-  if (!isPaternal && !maternalVariantKeys.includes(variantKey)) {
+  const isPaternal = sets
+    ? Boolean(sets.paternalSet?.has(variantKey))
+    : paternalVariantKeys.includes(variantKey);
+  const isMaternal = sets
+    ? Boolean(sets.maternalSet?.has(variantKey))
+    : maternalVariantKeys.includes(variantKey);
+  if (!isPaternal && !isMaternal) {
     return result.variantKeys.filter((key) => key !== variantKey);
   }
   const otherParent = isPaternal ? maternalVariantKeys : paternalVariantKeys;

@@ -138,6 +138,62 @@ describe('vcfFormatter', () => {
         expect(output.endsWith('\n\n')).to.be.false;
       });
 
+      it('should preserve hyphenated contigs, extended symbolic ALT headers, and legacy string FILTER', () => {
+        const output = formatAnnotationsToVcf(
+          [
+            {
+              vcfString: 'HLA-A*01:01-5-G-A',
+              transcript_consequences: [{ consequence_terms: ['missense_variant'] }],
+            },
+            {
+              vcfString: '1-100-N-<CN0>',
+              vcfInfo: { END: 200, SVTYPE: 'CNV' },
+              transcript_consequences: [{ consequence_terms: ['copy_number_variation'] }],
+            },
+            {
+              vcfString: '1-300-N-<DUP:TANDEM>',
+              vcfInfo: { END: 500, SVTYPE: 'DUP' },
+              transcript_consequences: [{ consequence_terms: ['transcript_amplification'] }],
+            },
+          ],
+          undefined,
+          undefined,
+          mockVlCsqFormatFields
+        );
+
+        expect(findHeaderLine(output, '##ALT=<ID=CN0,')).to.exist;
+        expect(findHeaderLine(output, '##ALT=<ID=DUP:TANDEM,')).to.exist;
+        const dataLines = getDataLines(output);
+        expect(dataLines).to.have.lengthOf(3);
+        expect(dataLines[0]).to.match(/^HLA-A\*01:01\t5\t\.\tG\tA\t/);
+
+        const legacyMap = new Map([
+          [
+            '1-100-A-G',
+            {
+              originalRecord: {
+                CHROM: '1',
+                POS: 100,
+                REF: 'A',
+                ALT: ['G'],
+                QUAL: 30,
+                FILTER: 'LowQual;q10',
+                INFO: { DP: 12 },
+              },
+              alt: 'G',
+            },
+          ],
+        ]);
+        const legacyOut = formatAnnotationsToVcf(
+          [{ variantKey: '1-100-A-G' }],
+          legacyMap,
+          undefined,
+          mockVlCsqFormatFields
+        );
+        const legacyFields = getDataLines(legacyOut)[0].split('\t');
+        expect(legacyFields[6]).to.equal('LowQual;q10');
+      });
+
       it('should skip annotations without valid vcfString for non-VCF input', () => {
         const mockAnnotationData = [
           {

@@ -11,6 +11,30 @@
 const debugOutput = require('debug')('variant-linker:vcf-formatter');
 const { formatVcfCsqString } = require('./dataExtractor');
 
+const SYMBOLIC_ALT_REGEX = /^<[A-Z0-9:_.-]+>$/i;
+
+/**
+ * Parses a non-VCF `CHROM-POS-REF-ALT` string, supporting hyphenated contigs by anchoring on POS/REF.
+ *
+ * @param {string} vcfString
+ * @returns {{chrom: string, pos: number, ref: string, alt: string}|null}
+ * @private
+ */
+function _parseVcfString(vcfString) {
+  const parts = vcfString.split('-');
+  if (parts.length < 4) return null;
+  const at = parts.findIndex(
+    (part, index) => index > 0 && /^\d+$/.test(part) && /^[A-Z]+$/i.test(parts[index + 1] || '')
+  );
+  if (at < 1) return null;
+  const chrom = parts.slice(0, at).join('-');
+  const pos = Number(parts[at]);
+  const ref = parts[at + 1];
+  const alt = parts.slice(at + 2).join('-');
+  if (!chrom || !Number.isSafeInteger(pos) || !ref || !alt) return null;
+  return { chrom, pos, ref, alt };
+}
+
 /**
  * Prepares VCF header lines with necessary INFO definitions for VL_CSQ.
  *
@@ -147,29 +171,16 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
         continue;
       }
 
-      // Parse vcfString: CHROM-POS-REF-ALT
-      const parts = annotation.vcfString.split('-');
-      if (parts.length !== 4) {
+      // Parse vcfString: CHROM-POS-REF-ALT (supports hyphenated contigs)
+      const parsedVcf = _parseVcfString(annotation.vcfString);
+      if (!parsedVcf) {
         debugOutput(
           `Warning: Skipping due to unexpected vcfString format: '${annotation.vcfString}'. ` +
             `Expected CHROM-POS-REF-ALT. Input: ${annotation?.originalInput}`
         );
         continue;
       }
-      const [chrom, posStr, ref, alt] = parts;
-      const pos = parseInt(posStr, 10);
-
-      if (isNaN(pos)) {
-        debugOutput(`Invalid POS in vcfString: '${posStr}'. Input: ${annotation?.originalInput}`);
-        continue;
-      }
-
-      if (!chrom || !ref || !alt) {
-        debugOutput(
-          `Warning: Missing CHROM/REF/ALT in vcfString: '${annotation.vcfString}'. Input: ${annotation?.originalInput}`
-        );
-        continue;
-      }
+      const { chrom, pos, ref, alt } = parsedVcf;
 
       // Determine ID: Use original input (rsID, HGVS) or fallback
       const id =
@@ -230,10 +241,12 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
     }
   }
   // *** DEBUG POINT 19: Final Position Groups ***
-  debugOutput(
-    `_groupAnnotationsByPosition: Final positionGroups size=${positionGroups.size}. ` +
-      `Keys: ${JSON.stringify(Array.from(positionGroups.keys()))}`
-  );
+  if (debugOutput.enabled) {
+    debugOutput(
+      `_groupAnnotationsByPosition: Final positionGroups size=${positionGroups.size}. ` +
+        `Keys: ${JSON.stringify(Array.from(positionGroups.keys()))}`
+    );
+  }
   return positionGroups;
 }
 
@@ -278,12 +291,13 @@ function _safeInfoValue(value) {
  *
  * @param {import('./dataTypes').VcfGroup} positionGroupData - Object containing data for a position and its ALTs.
  * @param {Array<string>} vlCsqFormatFields - Array defining fields for the VL_CSQ format.
+ * @param {string[]|null} [originalColumns] - Pre-split columns of originalLine, if available.
  * @returns {string} The formatted INFO field string.
  * @private
  */
-function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
+function _formatVcfInfoField(positionGroupData, vlCsqFormatFields, originalColumns = null) {
   const allCsqStringsForLine = [];
-  let firstAltData = positionGroupData.alts?.values().next().value; // For original INFO
+  const firstAltData = positionGroupData.alts?.values().next().value; // For original INFO
 
   // *** DEBUG POINT 20: Formatting INFO for Position ***
   debugOutput(
@@ -297,8 +311,6 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
     debugOutput(
       ` -> Processing ALT='${altAllele}'. Has ${altData.annotations?.length} annotation(s).`
     );
-    // Capture firstAltData reliably if not already set
-    if (!firstAltData) firstAltData = altData;
 
     if (altData.annotations && altData.annotations.length > 0) {
       for (const annotation of altData.annotations) {
@@ -319,9 +331,11 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
 
   // Add original INFO fields first (excluding managed tags)
   // *** DEBUG POINT 24: Original INFO Check ***
-  debugOutput(` -> Original INFO from first ALT: ${JSON.stringify(firstAltData?.originalInfo)}`);
-  if (positionGroupData.originalLine) {
-    const originalInfo = positionGroupData.originalLine.split('\t')[7];
+  if (debugOutput.enabled) {
+    debugOutput(` -> Original INFO from first ALT: ${JSON.stringify(firstAltData?.originalInfo)}`);
+  }
+  if (originalColumns) {
+    const originalInfo = originalColumns[7];
     if (originalInfo && originalInfo !== '.') {
       infoParts.push(
         ...originalInfo
@@ -353,8 +367,8 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
 
   // *** ADD INHERITANCE TAGS ***
   // Number=A: one value per ALT, in the order of the ALT column written by _constructVcfLine
-  const altAlleles = positionGroupData.originalLine
-    ? positionGroupData.originalLine.split('\t')[4].split(',')
+  const altAlleles = originalColumns
+    ? originalColumns[4].split(',')
     : [...positionGroupData.alts.keys()];
   const inheritance = altAlleles.map((alt, index) =>
     _formatInheritance(
@@ -378,26 +392,20 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields) {
  *
  * @param {import('./dataTypes').VcfGroup} positionGroupData - Object containing data for a position and its ALTs.
  * @param {string} infoString - The formatted INFO field string.
+ * @param {string[]|null} [originalColumns] - Pre-split columns of originalLine, if available.
  * @returns {string} The formatted VCF data line.
  * @private
  */
-function _constructVcfLine(positionGroupData, infoString) {
-  if (positionGroupData.originalLine) {
-    const columns = positionGroupData.originalLine.split('\t');
-    columns[7] = infoString;
-    return columns.join('\t');
+function _constructVcfLine(positionGroupData, infoString, originalColumns = null) {
+  if (originalColumns) {
+    originalColumns[7] = infoString;
+    return originalColumns.join('\t');
   }
   const alts = Array.from(positionGroupData.alts.keys());
   const altAllelesString = alts.join(',');
 
   // Determine QUAL and FILTER values
-  let firstAltData = null;
-  for (const altData of positionGroupData.alts.values()) {
-    if (!firstAltData) {
-      firstAltData = altData;
-      break;
-    }
-  }
+  const firstAltData = positionGroupData.alts.values().next().value || null;
 
   // Get QUAL and FILTER from the first ALT data, if available
   const qual =
@@ -405,14 +413,19 @@ function _constructVcfLine(positionGroupData, infoString) {
       ? firstAltData.originalQual
       : '.';
 
-  // Handle FILTER field according to VCF spec
+  // Handle FILTER field according to VCF spec (accept both array and string representations)
   let filter = 'PASS'; // Default to PASS for non-VCF input or undefined filter
-  if (firstAltData && Array.isArray(firstAltData.originalFilter)) {
-    const validFilters = firstAltData.originalFilter.filter((f) => f && f !== 'PASS' && f !== '.'); // Filter out empty, PASS, or '.'
+  const rawFilter = firstAltData?.originalFilter;
+  const filterItems = Array.isArray(rawFilter)
+    ? rawFilter
+    : typeof rawFilter === 'string'
+      ? rawFilter.split(';')
+      : [];
+  if (filterItems.length > 0) {
+    const validFilters = filterItems.filter((f) => f && f !== 'PASS' && f !== '.');
     if (validFilters.length > 0) {
-      filter = validFilters.join(';'); // Join only actual filter values
+      filter = validFilters.join(';');
     }
-    // else: keep default 'PASS' for empty array or array with only 'PASS'
   }
 
   // Construct the VCF data line
@@ -470,8 +483,10 @@ function formatAnnotationsToVcf(annotationData, vcfRecordMap, vcfHeaderLines, vl
     ];
     const symbolicAlleles = new Set(
       annotationData
-        .map((annotation) => annotation.vcfString?.split('-')[3])
-        .filter((allele) => allele && /^<[A-Z]+>$/.test(allele))
+        .map((annotation) =>
+          annotation.vcfString ? _parseVcfString(annotation.vcfString)?.alt : undefined
+        )
+        .filter((allele) => allele && SYMBOLIC_ALT_REGEX.test(allele))
     );
     for (const allele of symbolicAlleles) {
       declarations.push(
@@ -504,8 +519,9 @@ function formatAnnotationsToVcf(annotationData, vcfRecordMap, vcfHeaderLines, vl
   const outputDataLines = [];
   for (const [, groupData] of positionGroups.entries()) {
     if (!groupData.alts || groupData.alts.size === 0) continue;
-    const infoString = _formatVcfInfoField(groupData, vlCsqFormatFields);
-    const vcfLine = _constructVcfLine(groupData, infoString);
+    const originalColumns = groupData.originalLine ? groupData.originalLine.split('\t') : null;
+    const infoString = _formatVcfInfoField(groupData, vlCsqFormatFields, originalColumns);
+    const vcfLine = _constructVcfLine(groupData, infoString, originalColumns);
     outputDataLines.push(vcfLine);
   }
 

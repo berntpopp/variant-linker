@@ -132,48 +132,36 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
   // --- Check Patterns for Consistency ---
   const consistentPatterns = [];
 
-  // Initialize flags/variables used later *before* the X-linked check
+  // Initialize flags/variables used across pattern checks
   let affectedWithoutVariant = false;
+  for (const affectedData of affectedIndividuals.values()) {
+    if (!genotypeUtils.isVariant(affectedData.genotype)) {
+      affectedWithoutVariant = true;
+      break;
+    }
+  }
   let unaffectedWithVariant = false;
   let xlrConsistent = false; // Assume not consistent unless X-linked checks run and pass
 
   let singleCopyPattern = SINGLE_COPY_PATTERN[chromosomeType];
 
-  // 1. Check De Novo consistency
-  let potentialDeNovo = false;
-  for (const [affectedId, affectedData] of affectedIndividuals.entries()) {
-    const indexGT = affectedData.genotype;
-    if (!genotypeUtils.isVariant(indexGT)) {
-      affectedWithoutVariant = true; // Flag if affected is reference
-      continue; // Skip if affected is ref for de novo check
-    }
-
-    const parents = _transmittingParents(affectedId, indexGT, pedigreeData, chromosomeType);
-    if (
-      parents.length > 0 &&
-      parents.every((id) => id && pedigreeData.has(id) && genotypeUtils.isRef(genotypes.get(id)))
-    ) {
-      potentialDeNovo = true; // Found at least one affected with ref parents
-      debugDetailed(`  PED De Novo Check: Found potential de novo for ${affectedId}`);
-      break; // One instance is enough to suggest de novo
-    }
-  }
-  // Add de novo only if NO affected individual inherited the variant from a parent
-  if (potentialDeNovo) {
-    const inherited = [...affectedIndividuals].some(
-      ([affectedId, { genotype }]) =>
-        genotypeUtils.isVariant(genotype) &&
-        _transmittingParents(affectedId, genotype, pedigreeData, chromosomeType).some(
-          (id) => id && genotypeUtils.isVariant(genotypes.get(id))
-        )
+  // 1. Check De Novo consistency (requires all genotyped affected individuals to carry the variant,
+  //    all affected individuals to have ref transmitting parents, and no inheritance from a parent)
+  if (!affectedWithoutVariant) {
+    const allAffectedHaveRefParents = [...affectedIndividuals].every(
+      ([affectedId, { genotype }]) => {
+        const parents = _transmittingParents(affectedId, genotype, pedigreeData, chromosomeType);
+        return (
+          parents.length > 0 &&
+          parents.every(
+            (id) => id && pedigreeData.has(id) && genotypeUtils.isRef(genotypes.get(id))
+          )
+        );
+      }
     );
-    if (!inherited) {
+    if (allAffectedHaveRefParents) {
       consistentPatterns.push('de_novo');
       debugDetailed("  PED Mode: 'de_novo' is consistent.");
-    } else {
-      debugDetailed(
-        "  PED Mode: Potential de novo found, but also evidence of inheritance, not adding 'de_novo'."
-      );
     }
   }
 
@@ -213,19 +201,31 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
 
   // 3. Check the pattern that needs one copy: autosomal or X-linked dominant, Y or mtDNA
   // A female has no Y chromosome, so her phenotype rules Y linkage out and her Y calls are noise.
+  // On non-PAR X, father-to-son transmission (affected hemizygous son with ref mother and affected
+  // variant father) rules out X-linked dominant inheritance.
   const onY = chromosomeType === 'Y';
-  let singleCopyConsistent = !(
-    onY &&
-    [...pedigreeData].some(
-      ([id, { affectedStatus }]) =>
-        Number(affectedStatus) === 2 && pedigreeUtils.isFemale(id, pedigreeData)
-    )
-  );
-  for (const [affectedId, affectedData] of affectedIndividuals.entries()) {
-    if (!genotypeUtils.isVariant(affectedData.genotype)) {
-      singleCopyConsistent = false;
-      debugDetailed(`  PED Check: Affected ${affectedId} is Ref. ${singleCopyPattern} fails.`);
-      break;
+  let singleCopyConsistent =
+    !affectedWithoutVariant &&
+    !(
+      onY &&
+      [...pedigreeData].some(
+        ([id, { affectedStatus }]) =>
+          Number(affectedStatus) === 2 && pedigreeUtils.isFemale(id, pedigreeData)
+      )
+    );
+  if (singleCopyConsistent && chromosomeType === 'X') {
+    for (const [affectedId, { genotype, pedData }] of affectedIndividuals.entries()) {
+      if (
+        _isHemizygous(affectedId, genotype, pedigreeData) &&
+        genotypeUtils.isRef(genotypes.get(pedData.motherId)) &&
+        pedData.fatherId &&
+        affectedIndividuals.has(pedData.fatherId) &&
+        genotypeUtils.isVariant(genotypes.get(pedData.fatherId))
+      ) {
+        singleCopyConsistent = false;
+        debugDetailed(`  PED Check: Male-to-male X transmission for ${affectedId}. XLD fails.`);
+        break;
+      }
     }
   }
   if (singleCopyConsistent) {
@@ -295,6 +295,15 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
       }
     }
     if (arConsistent) {
+      for (const [unaffectedId, { genotype }] of unaffectedIndividuals.entries()) {
+        if (genotypeUtils.isHomAlt(genotype)) {
+          arConsistent = false;
+          debugDetailed(`  PED AR Check: Unaffected ${unaffectedId} is HomAlt. AR inconsistent.`);
+          break;
+        }
+      }
+    }
+    if (arConsistent) {
       consistentPatterns.push('autosomal_recessive');
       debugDetailed("  PED Mode: 'autosomal_recessive' is consistent.");
     }
@@ -302,15 +311,11 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
 
   // Check for overall segregation issues AFTER all pattern checks
   if (affectedWithoutVariant) {
-    // Don't add if we only found 'reference' initially
-    if (!allAreReference) {
-      // Check if the 'reference' pattern was the reason we skipped other checks
-      consistentPatterns.push('incomplete_segregation');
-      debugDetailed(
-        `  Status check - Affected without variant: ${affectedWithoutVariant}, ` +
-          `Unaffected with variant: ${unaffectedWithVariant}`
-      );
-    }
+    consistentPatterns.push('incomplete_segregation');
+    debugDetailed(
+      `  Status check - Affected without variant: ${affectedWithoutVariant}, ` +
+        `Unaffected with variant: ${unaffectedWithVariant}`
+    );
   } else if (unaffectedWithVariant && !consistentPatterns.includes('incomplete_penetrance')) {
     // Add general incomplete penetrance if not added by the single-copy check
     consistentPatterns.push('incomplete_penetrance');
@@ -327,27 +332,21 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
         break;
       }
     }
-    if (!anyAffectedHasVariant && affectedIndividuals.size > 0) {
-      // If allAreReference was true, the 'reference' pattern was already returned.
-      // If not, then this means affected exist but have no non-missing variant GTs.
-      if (!allAreReference) {
-        consistentPatterns.push('non_causative_or_no_affected');
-      }
-    } else if (anyAffectedHasVariant) {
-      // If affected individuals have the variant, but no standard pattern fit
-      consistentPatterns.push('non_mendelian'); // Suggests complex or non-mendelian
+    if (!anyAffectedHasVariant) {
+      consistentPatterns.push('non_causative_or_no_affected');
     } else {
-      // Fallback if no affected individuals have genotypes or other edge cases
-      consistentPatterns.push('unknown');
+      consistentPatterns.push('non_mendelian');
     }
   }
 
   // Remove duplicates and return
   const uniquePatterns = [...new Set(consistentPatterns)];
 
-  debugDetailed(
-    `--- Exiting _deducePedBasedPatterns. Result: ${JSON.stringify(uniquePatterns)} ---`
-  );
+  if (debugDetailed.enabled) {
+    debugDetailed(
+      `--- Exiting _deducePedBasedPatterns. Result: ${JSON.stringify(uniquePatterns)} ---`
+    );
+  }
   return uniquePatterns;
 }
 

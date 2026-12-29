@@ -65,9 +65,11 @@ function _deduceSingleSamplePattern(genotypes, chromosomeType) {
     resultPatterns = ['reference'];
   }
 
-  debugDetailed(
-    `--- Exiting _deduceSingleSamplePattern. Result: ${JSON.stringify(resultPatterns)} ---`
-  );
+  if (debugDetailed.enabled) {
+    debugDetailed(
+      `--- Exiting _deduceSingleSamplePattern. Result: ${JSON.stringify(resultPatterns)} ---`
+    );
+  }
   return resultPatterns;
 }
 
@@ -112,8 +114,10 @@ function _deduceNonAutosomalTrio(indexGT, motherGT, fatherGT, chromosomeType) {
  * @private
  */
 function _deduceTrioPatterns(genotypes, sampleMap, chromosomeType) {
-  debugDetailed(`--- Entering _deduceTrioPatterns ---`);
-  debugDetailed(`  Args: sampleMap=${JSON.stringify(sampleMap)}, type=${chromosomeType}`);
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Entering _deduceTrioPatterns ---`);
+    debugDetailed(`  Args: sampleMap=${JSON.stringify(sampleMap)}, type=${chromosomeType}`);
+  }
 
   const { index, mother, father } = sampleMap;
 
@@ -195,31 +199,13 @@ function _deduceTrioPatterns(genotypes, sampleMap, chromosomeType) {
   }
 
   // 3. Autosomal Dominant Check
-  // Requires index het/homAlt and at least one parent het/homAlt
+  // Requires index het/homAlt and at least one parent carrying the variant
   if (
     (genotypeUtils.isHet(indexGT) || genotypeUtils.isHomAlt(indexGT)) &&
     (genotypeUtils.isVariant(motherGT) || genotypeUtils.isVariant(fatherGT))
   ) {
-    // Check if the variant parent actually transmitted (not Ref)
-    const parentTransmitted =
-      (genotypeUtils.isVariant(motherGT) && !isMotherRef) ||
-      (genotypeUtils.isVariant(fatherGT) && !isFatherRef);
-    if (parentTransmitted) {
-      debug('Pattern matches autosomal dominant inheritance');
-      patterns.push('autosomal_dominant');
-    }
-  } else if (
-    (genotypeUtils.isHet(indexGT) || genotypeUtils.isHomAlt(indexGT)) &&
-    (isMotherMissing || isFatherMissing)
-  ) {
-    // Check if the non-missing parent has the variant
-    const knownParentHasVariant =
-      (!isMotherMissing && genotypeUtils.isVariant(motherGT)) ||
-      (!isFatherMissing && genotypeUtils.isVariant(fatherGT));
-    if (knownParentHasVariant) {
-      debug('Pattern possibly matches autosomal dominant with missing parent data');
-      patterns.push('autosomal_dominant_possible'); // Changed name
-    }
+    debug('Pattern matches autosomal dominant inheritance');
+    patterns.push('autosomal_dominant');
   }
 
   // 4. Final check and fallback patterns
@@ -227,11 +213,10 @@ function _deduceTrioPatterns(genotypes, sampleMap, chromosomeType) {
     if (isIndexVariant) {
       if (hasMissingData) {
         debug('Cannot determine specific inheritance pattern due to missing data in trio');
-        patterns.push('unknown_with_missing_data'); // Changed name
+        patterns.push('unknown_with_missing_data');
       } else {
-        // Check for specific non-mendelian scenarios if desired, e.g., maternal het -> index ref
         debug('No recognized Mendelian inheritance pattern identified');
-        patterns.push('non_mendelian'); // Changed name
+        patterns.push('non_mendelian');
       }
     } else if (genotypeUtils.isRef(indexGT)) {
       debug('Index is reference homozygous');
@@ -239,16 +224,15 @@ function _deduceTrioPatterns(genotypes, sampleMap, chromosomeType) {
     } else {
       // Index GT must be missing if not Variant or Ref
       debug('Index has missing genotype, cannot determine pattern');
-      patterns.push('unknown_missing_genotype'); // Changed name
+      patterns.push('unknown_missing_genotype');
     }
-  } else if (hasMissingData) {
-    // If patterns were found but data was missing, add a general 'possible' flag maybe?
-    // Let individual pattern names like '..._possible' handle this.
   }
 
   // Remove potential duplicates before returning
   const uniquePatterns = [...new Set(patterns)];
-  debugDetailed(`--- Exiting _deduceTrioPatterns. Result: ${JSON.stringify(uniquePatterns)} ---`);
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Exiting _deduceTrioPatterns. Result: ${JSON.stringify(uniquePatterns)} ---`);
+  }
   return uniquePatterns;
 }
 
@@ -262,19 +246,6 @@ function _deduceTrioPatterns(genotypes, sampleMap, chromosomeType) {
 function _deduceDefaultTrioPatterns(genotypes, chromosomeType) {
   debugDetailed(`--- Entering _deduceDefaultTrioPatterns ---`);
   const samples = Array.from(genotypes.keys());
-  if (!samples || samples.length < 3) {
-    debug('Not enough samples for default trio analysis, falling back to single sample mode');
-    // Prepare a map with just the first sample for fallback
-    const singleSampleGenotypes = new Map();
-    if (samples.length > 0) {
-      singleSampleGenotypes.set(samples[0], genotypes.get(samples[0]));
-    }
-    const result = _deduceSingleSamplePattern(singleSampleGenotypes, chromosomeType);
-    debugDetailed(
-      `--- Exiting _deduceDefaultTrioPatterns via fallback. Result: ${JSON.stringify(result)} ---`
-    );
-    return result;
-  }
 
   // Assume first sample is index, second is mother, third is father
   const sampleMap = {
@@ -286,9 +257,10 @@ function _deduceDefaultTrioPatterns(genotypes, chromosomeType) {
   debugDetailed(
     `Default trio: Index=${sampleMap.index}, M=${sampleMap.mother}, F=${sampleMap.father}`
   );
-  // Call the specific trio deduction logic
   const result = _deduceTrioPatterns(genotypes, sampleMap, chromosomeType);
-  debugDetailed(`--- Exiting _deduceDefaultTrioPatterns. Result: ${JSON.stringify(result)} ---`);
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Exiting _deduceDefaultTrioPatterns. Result: ${JSON.stringify(result)} ---`);
+  }
   return result;
 }
 
@@ -306,13 +278,15 @@ function _deduceDefaultTrioPatterns(genotypes, chromosomeType) {
  * (e.g., ['autosomal_dominant', 'de_novo']).
  */
 function deduceInheritancePatterns(genotypes, pedigreeData, sampleMap, variantInfo) {
-  debugDetailed(`--- Entering deduceInheritancePatterns ---`);
-  debugDetailed(
-    `  Args: genotypes=${genotypes?.size}, ` +
-      `pedigreeData=${pedigreeData?.size}, ` +
-      `sampleMap=${JSON.stringify(sampleMap)}, ` +
-      `variantInfo=${JSON.stringify(variantInfo)}`
-  );
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Entering deduceInheritancePatterns ---`);
+    debugDetailed(
+      `  Args: genotypes=${genotypes?.size}, ` +
+        `pedigreeData=${pedigreeData?.size}, ` +
+        `sampleMap=${JSON.stringify(sampleMap)}, ` +
+        `variantInfo=${JSON.stringify(variantInfo)}`
+    );
+  }
 
   if (!genotypes || genotypes.size === 0) {
     debug('No genotype data available, cannot deduce inheritance pattern');
@@ -357,7 +331,9 @@ function deduceInheritancePatterns(genotypes, pedigreeData, sampleMap, variantIn
     patterns = ['unknown'];
   }
 
-  debugDetailed(`--- Exiting deduceInheritancePatterns. Result: ${JSON.stringify(patterns)} ---`);
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Exiting deduceInheritancePatterns. Result: ${JSON.stringify(patterns)} ---`);
+  }
   return patterns;
 }
 

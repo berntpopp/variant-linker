@@ -31,7 +31,6 @@ const DEFAULT_PRIORITY_ORDER = [
   'x_linked_recessive_possible', // (Trio missing parent or unknown sex)
 
   // Lower Confidence / Requires More Info / Observations
-  'autosomal_dominant_possible', // (Trio missing parent)
   'x_linked_dominant_possible', // (Trio missing parent)
   'homozygous', // Observation, could be AD/AR
   'dominant', // General term, often from single sample or het index
@@ -80,11 +79,13 @@ function prioritizePattern(
   segregationResults,
   priorityOrder = DEFAULT_PRIORITY_ORDER
 ) {
-  debugDetailed(`--- Entering prioritizePattern ---`);
-  debugDetailed(
-    `  Args: patterns=${JSON.stringify(possiblePatterns)}, ` +
-      `segregation=${JSON.stringify(Object.fromEntries(segregationResults || new Map()))}`
-  );
+  if (debugDetailed.enabled) {
+    debugDetailed(`--- Entering prioritizePattern ---`);
+    debugDetailed(
+      `  Args: patterns=${JSON.stringify(possiblePatterns)}, ` +
+        `segregation=${JSON.stringify(Object.fromEntries(segregationResults || new Map()))}`
+    );
+  }
 
   if (!possiblePatterns || possiblePatterns.length === 0) {
     debugDetailed(
@@ -126,25 +127,25 @@ function prioritizePattern(
     if (segregating.length > 0) {
       // Prioritize patterns that definitely segregate
       patternsToConsider = segregating;
-      debugDetailed(
-        `  -> Prioritizing segregating patterns: ${JSON.stringify(patternsToConsider)}`
-      );
+      if (debugDetailed.enabled) {
+        debugDetailed(
+          `  -> Prioritizing segregating patterns: ${JSON.stringify(patternsToConsider)}`
+        );
+      }
     } else if (unknownSegregation.length > 0) {
       // If none segregate, prioritize those with unknown status (e.g., due to missing data)
       patternsToConsider = unknownSegregation;
-      debugDetailed(
-        `  -> Prioritizing unknown segregation patterns: ${JSON.stringify(patternsToConsider)}`
-      );
+      if (debugDetailed.enabled) {
+        debugDetailed(
+          `  -> Prioritizing unknown segregation patterns: ${JSON.stringify(patternsToConsider)}`
+        );
+      }
     } else if (notSegregating.length > 0) {
       // If all explicitly do not segregate, keep them all for sorting by intrinsic priority
       debugDetailed(
         `  -> All patterns explicitly do not segregate. Keeping all for priority sort.`
       );
       patternsToConsider = notSegregating; // Keep the ones that failed segregation
-    } else {
-      // Fallback if filtering logic issue - keep original list
-      debugDetailed(`  -> Unexpected state in segregation filtering. Keeping original list.`);
-      patternsToConsider = [...possiblePatterns];
     }
   } else {
     debugDetailed(`  No segregation results provided or available. Skipping segregation filter.`);
@@ -162,30 +163,13 @@ function prioritizePattern(
     return effectiveIndexA - effectiveIndexB; // Lower index = higher priority
   });
 
-  debugDetailed(`  Patterns after sorting by priority: ${JSON.stringify(patternsToConsider)}`);
-
-  // --- Select the Top Pattern ---
-  let finalPattern = 'unknown'; // Default fallback
-  if (patternsToConsider.length > 0) {
-    finalPattern = patternsToConsider[0];
-    debugDetailed(`  Selected highest priority pattern: ${finalPattern}`);
-  } else {
-    // This case should ideally not happen if input possiblePatterns was not empty
-    debugDetailed(`  No patterns remained after filtering and sorting. Falling back.`);
-    // Fallback: return the highest priority from the original list if filtering removed everything
-    if (possiblePatterns.length > 0) {
-      possiblePatterns.sort((a, b) => {
-        const indexA = priorityOrder.indexOf(a);
-        const indexB = priorityOrder.indexOf(b);
-        const effectiveIndexA = indexA === -1 ? Infinity : indexA;
-        const effectiveIndexB = indexB === -1 ? Infinity : indexB;
-        return effectiveIndexA - effectiveIndexB;
-      });
-      finalPattern = possiblePatterns[0];
-      debugDetailed(`  Fallback: Selecting highest priority from original list: ${finalPattern}`);
-    }
+  if (debugDetailed.enabled) {
+    debugDetailed(`  Patterns after sorting by priority: ${JSON.stringify(patternsToConsider)}`);
   }
 
+  // --- Select the Top Pattern ---
+  const finalPattern = patternsToConsider[0] || 'unknown';
+  debugDetailed(`  Selected highest priority pattern: ${finalPattern}`);
   debugDetailed(`--- Exiting prioritizePattern. Result: ${finalPattern} ---`);
   return finalPattern;
 }

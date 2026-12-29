@@ -109,6 +109,26 @@ describe('Inheritance on X, Y and mitochondrial DNA', () => {
       assert.equal(getChromosomeType({ chrom, pos, assembly }), expected);
   });
 
+  it('rejects father-to-son transmission on non-PAR chrX as de_novo or x_linked_dominant', () => {
+    const ped = new Map([
+      ['father', { affectedStatus: 2, fatherId: '0', motherId: '0', sex: 1 }],
+      ['mother', { affectedStatus: 1, fatherId: '0', motherId: '0', sex: 2 }],
+      ['son', { affectedStatus: 2, fatherId: 'father', motherId: 'mother', sex: 1 }],
+    ]);
+    const result = label(
+      NON_PAR.X,
+      new Map([
+        ['son', '1'],
+        ['mother', '0/0'],
+        ['father', '1'],
+      ]),
+      ped
+    );
+    assert.equal(result.prioritizedPattern, 'non_mendelian');
+    assert.ok(!result.possiblePatterns.includes('de_novo'));
+    assert.ok(!result.possiblePatterns.includes('x_linked_dominant'));
+  });
+
   it('does not pair variants of one haploid chromosome as compound heterozygous', () => {
     for (const [first, second, sex] of [
       ['MT-3243-A-G', 'MT-3300-A-G', 2],

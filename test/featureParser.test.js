@@ -3,12 +3,11 @@
  * Tests for the featureParser module.
  */
 
+const assert = require('node:assert/strict');
 const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised').default;
 const sinon = require('sinon');
 const proxyquire = require('proxyquire');
 
-chai.use(chaiAsPromised);
 const { expect } = chai;
 
 describe('featureParser', () => {
@@ -125,12 +124,28 @@ describe('featureParser', () => {
       expect(result[1].chrom).to.equal('5');
     });
 
+    it('should treat BED missing score "." as null and reject malformed numeric suffixes', async () => {
+      const bedContent =
+        'chr1\t100\t200\texon1\t.\t+\nchr1\t100abc\t200\tbad_start\nchr1\t100\t1e5\tbad_end';
+      fsStub.readFile.resolves(bedContent);
+
+      const result = await parseBedFile('/path/to/test.bed');
+
+      expect(result).to.have.length(1);
+      expect(result[0]).to.deep.equal({
+        chrom: '1',
+        start: 100,
+        end: 200,
+        name: 'exon1',
+        score: null,
+        strand: '+',
+      });
+    });
+
     it('should throw error on file read failure', async () => {
       fsStub.readFile.rejects(new Error('File not found'));
 
-      await expect(parseBedFile('/path/to/nonexistent.bed')).to.be.rejectedWith(
-        'Error parsing BED file'
-      );
+      await assert.rejects(parseBedFile('/path/to/nonexistent.bed'), /Error parsing BED file/);
     });
   });
 
@@ -175,9 +190,7 @@ describe('featureParser', () => {
     it('should throw error on file read failure', async () => {
       fsStub.readFile.rejects(new Error('Permission denied'));
 
-      await expect(parseGeneListFile('/path/to/genes.txt')).to.be.rejectedWith(
-        'Error parsing gene list file'
-      );
+      await assert.rejects(parseGeneListFile('/path/to/genes.txt'), /Error parsing gene list file/);
     });
   });
 
@@ -234,12 +247,37 @@ describe('featureParser', () => {
       expect(result.map((g) => g.identifier)).to.deep.equal(['BRCA1', 'TP53']);
     });
 
+    it('should not allow dataFields to overwrite reserved identifier or source keys', async () => {
+      const jsonContent = JSON.stringify([
+        {
+          gene_symbol: 'BRCA1',
+          identifier: 'WRONG_ID',
+          source: 'PanelApp',
+          type: 'green',
+          panel: 'cancer',
+        },
+      ]);
+      fsStub.readFile.resolves(jsonContent);
+
+      const mapping = {
+        identifier: 'gene_symbol',
+        dataFields: ['identifier', 'source', 'type', 'panel'],
+      };
+      const result = await parseJsonGeneFile('/path/to/genes.json', mapping);
+
+      expect(result).to.have.length(1);
+      expect(result[0].identifier).to.equal('BRCA1');
+      expect(result[0].source).to.equal('genes.json');
+      expect(result[0].panel).to.equal('cancer');
+    });
+
     it('should throw error for missing identifier in mapping', async () => {
       fsStub.readFile.resolves('[]');
 
       const mapping = { dataFields: ['panel'] }; // Missing identifier
-      await expect(parseJsonGeneFile('/path/to/genes.json', mapping)).to.be.rejectedWith(
-        'JSON gene mapping must include "identifier" field'
+      await assert.rejects(
+        parseJsonGeneFile('/path/to/genes.json', mapping),
+        /JSON gene mapping must include "identifier" field/
       );
     });
 
@@ -247,8 +285,9 @@ describe('featureParser', () => {
       fsStub.readFile.resolves('{ invalid json }');
 
       const mapping = { identifier: 'gene_symbol' };
-      await expect(parseJsonGeneFile('/path/to/genes.json', mapping)).to.be.rejectedWith(
-        'Invalid JSON format'
+      await assert.rejects(
+        parseJsonGeneFile('/path/to/genes.json', mapping),
+        /Invalid JSON format/
       );
     });
 
@@ -256,8 +295,9 @@ describe('featureParser', () => {
       fsStub.readFile.rejects(new Error('File not found'));
 
       const mapping = { identifier: 'gene_symbol' };
-      await expect(parseJsonGeneFile('/path/to/genes.json', mapping)).to.be.rejectedWith(
-        'Error parsing JSON gene file'
+      await assert.rejects(
+        parseJsonGeneFile('/path/to/genes.json', mapping),
+        /Error parsing JSON gene file/
       );
     });
   });
@@ -332,8 +372,9 @@ describe('featureParser', () => {
         // Missing jsonGeneMapping
       };
 
-      await expect(loadFeatures(params)).to.be.rejectedWith(
-        '--json-gene-mapping is required when using --json-genes'
+      await assert.rejects(
+        loadFeatures(params),
+        /--json-gene-mapping is required when using --json-genes/
       );
     });
 
@@ -343,7 +384,7 @@ describe('featureParser', () => {
         jsonGeneMapping: '{ invalid json }',
       };
 
-      await expect(loadFeatures(params)).to.be.rejectedWith('Invalid JSON gene mapping');
+      await assert.rejects(loadFeatures(params), /Invalid JSON gene mapping/);
     });
 
     it('should handle multiple files of same type', async () => {
@@ -379,7 +420,7 @@ describe('featureParser', () => {
         bedFile: ['/path/to/inaccessible.bed'],
       };
 
-      await expect(loadFeatures(params)).to.be.rejectedWith('Permission denied');
+      await assert.rejects(loadFeatures(params), /Permission denied/);
     });
   });
 });
