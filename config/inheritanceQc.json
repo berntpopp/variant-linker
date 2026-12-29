@@ -1,0 +1,8 @@
+{
+  "minDepth": 10,
+  "minGq": 20,
+  "maxParentalAltReads": 1,
+  "maxParentalVaf": 0.05,
+  "minChildHetVaf": 0.2,
+  "maxChildHetVaf": 0.8
+}

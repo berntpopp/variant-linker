@@ -258,6 +258,16 @@ async function analyzeVariant(params) {
               }
             }
             if (calculatedPatternsCount > 0) {
+              if (params.vcfRecordMap && params.vcfRecordMap.size > 0) {
+                const { attachDeNovoQcWarnings } = require('./inheritance/callQc');
+                attachDeNovoQcWarnings(result.annotationData, {
+                  vcfRecordMap: params.vcfRecordMap,
+                  vcfHeaderLines: params.vcfHeaderLines,
+                  samples: params.samples,
+                  pedigreeData: params.pedigreeData || null,
+                  sampleMap: params.sampleMap || null,
+                });
+              }
               stepsPerformed.push(
                 `Analyzed inheritance for ${calculatedPatternsCount} variants (including compound heterozygous).`
               );

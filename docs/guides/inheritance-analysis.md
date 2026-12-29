@@ -184,9 +184,10 @@ When inheritance analysis is enabled, each variant annotation includes a `deduce
 - **`segregationStatus`** (`Record<string, string>`): Map from candidate pattern name to its segregation status across the family.
 - **`compHetDetails`** (`object`, optional): Present when the variant is part of a compound heterozygous candidate or confirmed pair (`isCandidate`, `isPossible`, `geneSymbol`, `partnerVariantKeys`, `likelyPaternalKeys`, `likelyMaternalKeys`, `ambiguousKeys`, `error`).
 - **`compHetByGene`** (`Record<string, object>`, optional): Per-gene compound heterozygous details when a variant overlaps multiple genes.
+- **`qcWarnings`** (`string[]`, optional): Additive `FORMAT`-level quality-control warnings emitted lazily for `de_novo` and `de_novo_candidate` calls when `DP`, `GQ`, or `AD` metrics fall outside configured thresholds (`config/inheritanceQc.json`). Omitted when no warnings apply or when `FORMAT` metrics are absent.
 - **`error`** (`string`, optional): Present if inheritance deduction could not be completed for the variant.
 
-> **Note on `FORMAT` quality metrics**: In Wave 1, Variant-Linker evaluates only `GT` genotypes and pedigree relationships. Per-sample VCF `FORMAT` metrics (`GQ`, `DP`, `AD`) are **not** evaluated or filtered. Apply upstream VCF quality filtering (e.g., with `bcftools`) before running inheritance analysis, and inspect read-level evidence separately before clinical interpretation.
+> **Note on additive `FORMAT` quality warnings**: Variant-Linker never mutates `GT` calls, never downgrades or suppresses `de_novo` / `de_novo_candidate` in `prioritizedPattern`, and never alters default CSV, TSV, or VCF columns. When `DP`, `GQ`, or `AD` subfields are present on a `de_novo` or `de_novo_candidate` VCF record, additive codes are attached under `deducedInheritancePattern.qcWarnings`. Missing or `.` subfields are treated as _not assessed_ (no warning emitted). Apply upstream VCF quality filtering (e.g., with `bcftools`) and inspect read-level evidence before clinical interpretation.
 
 ## Algorithm Details
 
@@ -282,17 +283,35 @@ genotypes and phenotypes of all informative family members and recorded in
 segregation scores or `confidence` levels; instead, `prioritizedPattern` selects the most
 specific compatible inheritance pattern according to the pattern priority order.
 
-### De Novo Detection
+### De Novo Detection and Additive Call QC Warnings
 
 De novo variants are identified strictly from `GT` genotypes when:
 
 - The index sample carries the alternate allele (heterozygous or homozygous alternate)
 - Every informative parent is homozygous reference (`0/0`)
 
-Variant-Linker does **not** evaluate VCF `FORMAT` quality metrics (`GQ`, read depth `DP`,
-or allelic depth / allele balance `AD`) in Wave 1. A `de_novo` call reflects genotype calls
-alone and can be caused by low coverage, low genotype quality, parental mosaicism, or
-sample swaps; validate read-level metrics upstream or downstream before clinical use.
+For annotations whose `prioritizedPattern` is `de_novo` or `de_novo_candidate`, Variant-Linker
+lazily inspects `FORMAT` subfields (`DP`, `GQ`, `AD`) directly from the source VCF line for the
+proband and informative parents and attaches additive warning codes in
+`deducedInheritancePattern.qcWarnings` (leaving `GT`, `prioritizedPattern`, and default
+CSV/TSV/VCF outputs unchanged). Missing or `.` subfields are treated as _not assessed_.
+For multiallelic sites, `AD` is indexed by the target allele's 1-based `altIndex`
+(`AD[altIndex]`) and VAF is computed as `AD[altIndex] / sum(AD)` (skipping VAF when
+`sum(AD) === 0`).
+
+Default thresholds live in `config/inheritanceQc.json`:
+
+| Threshold             | Default | Warning code(s)                                        |
+| --------------------- | ------- | ------------------------------------------------------ |
+| `minDepth`            | `10`    | `low_child_dp`, `low_mother_dp`, `low_father_dp`       |
+| `minGq`               | `20`    | `low_child_gq`, `low_mother_gq`, `low_father_gq`       |
+| `maxParentalAltReads` | `1`     | `mother_alt_reads`, `father_alt_reads`                 |
+| `maxParentalVaf`      | `0.05`  | `high_mother_vaf`, `high_father_vaf`                   |
+| `minChildHetVaf`      | `0.2`   | `skewed_child_vaf` (heterozygous child genotypes only) |
+| `maxChildHetVaf`      | `0.8`   | `skewed_child_vaf` (heterozygous child genotypes only) |
+
+A `de_novo` call can still be caused by low coverage, low genotype quality, parental mosaicism,
+or sample swaps; always review `qcWarnings` and read-level evidence before clinical use.
 
 ### Compound Heterozygous Detection
 
@@ -346,17 +365,19 @@ Split to:
 
 ### Quality Control Boundaries
 
-Variant-Linker validates VCF/PED structure and evaluates Mendelian compatibility from `GT`
-genotypes, but does **not** perform read-level or population-level quality filtering in Wave 1:
+Variant-Linker validates VCF/PED structure, evaluates Mendelian compatibility from `GT`
+genotypes, and emits additive `FORMAT`-level `qcWarnings` (`DP`, `GQ`, `AD`) for `de_novo` and
+`de_novo_candidate` calls without filtering or downgrading calls:
 
-- **Not evaluated**: `GQ` (genotype quality), `DP` (read depth), `AD` (allelic depth / allele balance), Hardy-Weinberg equilibrium, and sample relatedness/sex checks.
+- **Additive warnings only**: `DP`, `GQ`, and `AD` are evaluated lazily for `de_novo` / `de_novo_candidate` calls and reported in `deducedInheritancePattern.qcWarnings`; non-de-novo calls are not evaluated and no calls are suppressed.
+- **Not evaluated**: Hardy-Weinberg equilibrium, population-level QC, and sample relatedness/sex checks.
 - **Recommended workflow**: Filter low-quality calls and verify pedigree relationships upstream (for example with `bcftools`, `peddy`, or `somalier`) before running `--calculate-inheritance`.
 
 ## Limitations and Considerations
 
 ### Technical Limitations
 
-- **No `FORMAT` Metric Evaluation (Wave 1)**: `GQ`, `DP`, and `AD` are not inspected; genotype calls are taken at face value.
+- **No Hard `FORMAT` Filtering**: `DP`, `GQ`, and `AD` produce additive `qcWarnings` on `de_novo` / `de_novo_candidate` calls only; genotype calls are never mutated or suppressed.
 - **No Physical Phasing**: Phased genotype separators (`0|1`) are not used to assign cis/trans phase.
 - **Genomic Imprinting**: Parent-of-origin imprinting effects are not modeled.
 - **Structural Variants**: Limited support for complex structural variations.
@@ -485,7 +506,7 @@ the family before prioritizing patterns.
 
 **Unexpected `de_novo` Calls**
 
-- Inspect `GQ`, `DP`, and `AD` in the source VCF (these `FORMAT` fields are not filtered in Wave 1)
+- Inspect `deducedInheritancePattern.qcWarnings` alongside `GQ`, `DP`, and `AD` in the source VCF
 - Check for low parental depth or parental mosaicism
 
 ### Debug Mode

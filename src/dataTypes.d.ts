@@ -65,6 +65,7 @@ export interface InheritanceResult {
   segregationStatus: Record<string, string>;
   compHetDetails?: CompoundHetDetails;
   compHetByGene?: Record<string, CompoundHetDetails>;
+  qcWarnings?: string[];
   error?: string;
 }
 
