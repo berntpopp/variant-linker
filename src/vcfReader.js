@@ -3,8 +3,10 @@
 const fs = require('fs');
 const readline = require('readline');
 const VCF = require('@gmod/vcf').default;
+const defaults = require('../config/cliDefaults.json');
 const { vcfVariantKey } = require('./core/input');
 const { projectGenotype } = require('./inheritance/genotypeUtils');
+const { openInputStream } = require('./utils/gunzipStream');
 
 /** @typedef {ReturnType<InstanceType<typeof VCF>['parseLine']>} ParsedRecord */
 /**
@@ -51,9 +53,10 @@ function samplesFromHeader(headerLines) {
  * @param {string} line
  * @param {string} recordId
  * @param {string[]} samples
+ * @param {boolean} [parseGenotypes=true]
  * @returns {VcfEntry[]}
  */
-function parseEntries(parser, line, recordId, samples) {
+function parseEntries(parser, line, recordId, samples, parseGenotypes = true) {
   const record = parser.parseLine(line);
   if (!record?.CHROM || !record.POS || !record.REF)
     throw new Error(`Invalid VCF record at ${recordId}`);
@@ -71,21 +74,23 @@ function parseEntries(parser, line, recordId, samples) {
     FORMAT: record.FORMAT,
   };
   const columns = line.split('\t');
-  const formatCol = columns[8] || '';
-  const gtIndex =
-    formatCol === 'GT' || formatCol.startsWith('GT:') ? 0 : formatCol.split(':').indexOf('GT');
   /** @type {Map<string,string>} */
   const originalGenotypes = new Map();
-  for (let index = 0; index < samples.length; index++) {
-    let gt = './.';
-    if (gtIndex === 0) {
-      const col = columns[index + 9] || '';
-      const colon = col.indexOf(':');
-      gt = (colon < 0 ? col : col.slice(0, colon)) || './.';
-    } else if (gtIndex > 0) {
-      gt = (columns[index + 9] || '').split(':')[gtIndex] || './.';
+  if (parseGenotypes) {
+    const formatCol = columns[8] || '';
+    const gtIndex =
+      formatCol === 'GT' || formatCol.startsWith('GT:') ? 0 : formatCol.split(':').indexOf('GT');
+    for (let index = 0; index < samples.length; index++) {
+      let gt = './.';
+      if (gtIndex === 0) {
+        const col = columns[index + 9] || '';
+        const colon = col.indexOf(':');
+        gt = (colon < 0 ? col : col.slice(0, colon)) || './.';
+      } else if (gtIndex > 0) {
+        gt = (columns[index + 9] || '').split(':')[gtIndex] || './.';
+      }
+      originalGenotypes.set(samples[index], gt);
     }
-    originalGenotypes.set(samples[index], gt);
   }
   if (columns[4] === '.')
     return [
@@ -100,7 +105,7 @@ function parseEntries(parser, line, recordId, samples) {
         originalLine: line,
         originalRecord,
         originalGenotypes,
-        genotypes: new Map(originalGenotypes),
+        genotypes: parseGenotypes ? new Map(originalGenotypes) : new Map(),
         passthrough: true,
       },
     ];
@@ -115,8 +120,10 @@ function parseEntries(parser, line, recordId, samples) {
     const key = vcfVariantKey(originalRecord, index);
     /** @type {Map<string,string>} */
     const genotypes = new Map();
-    for (const [sample, gt] of originalGenotypes) {
-      genotypes.set(sample, projectGenotype(gt, altIndex));
+    if (parseGenotypes) {
+      for (const [sample, gt] of originalGenotypes) {
+        genotypes.set(sample, projectGenotype(gt, altIndex));
+      }
     }
     return {
       key,
@@ -138,12 +145,16 @@ function parseEntries(parser, line, recordId, samples) {
  * Iterate input records with bounded memory. The caller owns analysis buffering.
  * Header-only files yield a final empty record, so callers can preserve headers.
  * @param {string} filePath
+ * @param {{parseGenotypes?: boolean}} [options]
  * @returns {AsyncGenerator<VcfRecord>}
  */
-async function* iterateVcfRecords(filePath) {
+async function* iterateVcfRecords(filePath, options = {}) {
+  const { parseGenotypes = true } = options;
   if (!fs.existsSync(filePath)) throw new Error(`VCF file not found: ${filePath}`);
-  const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  /** @type {import('stream').Readable|undefined} */
+  let stream;
+  /** @type {readline.Interface|undefined} */
+  let lines;
   /** @type {string[]} */
   const headerLines = [];
   /** @type {InstanceType<typeof VCF>|undefined} */
@@ -153,6 +164,9 @@ async function* iterateVcfRecords(filePath) {
   let lineNumber = 0;
   let records = 0;
   try {
+    stream = await openInputStream(filePath);
+    stream.setEncoding('utf8');
+    lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
       lineNumber++;
       if (!line.trim()) continue;
@@ -166,7 +180,7 @@ async function* iterateVcfRecords(filePath) {
         samples = samplesFromHeader(headerLines);
       }
       const recordId = `line:${lineNumber}`;
-      const entries = parseEntries(parser, line, recordId, samples || []);
+      const entries = parseEntries(parser, line, recordId, samples || [], parseGenotypes);
       records++;
       yield { headerLines, samples: samples || [], recordId, originalLine: line, entries };
     }
@@ -185,8 +199,8 @@ async function* iterateVcfRecords(filePath) {
       { cause: error }
     );
   } finally {
-    lines.close();
-    stream.destroy();
+    lines?.close();
+    stream?.destroy();
   }
 }
 
@@ -194,18 +208,55 @@ async function* iterateVcfRecords(filePath) {
  * Compatibility materializer. Use iterateVcfRecords for bounded processing.
  * Duplicate canonical keys share an annotation lookup, but retain all original rows.
  * @param {string} filePath
+ * @param {{maxDecompressedInputBytes?: number}} [options]
  * @returns {Promise<{variantsToProcess:string[],vcfRecordMap:Map<string,VcfEntry>,headerText:string,headerLines:string[],samples:string[]}>}
  */
-async function readVariantsFromVcf(filePath) {
+async function readVariantsFromVcf(filePath, options = {}) {
   if (!fs.existsSync(filePath)) throw new Error(`VCF file not found: ${filePath}`);
-  try {
-    return parseVcfText(fs.readFileSync(filePath, 'utf8'));
-  } catch (error) {
-    throw new Error(
-      `Error parsing VCF file: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error }
-    );
+  const maxBytes = options.maxDecompressedInputBytes ?? defaults.maxDecompressedInputBytes;
+  /** @type {Map<string,VcfEntry>} */
+  const vcfRecordMap = new Map();
+  /** @type {string[]} */
+  const variantsToProcess = [];
+  /** @type {string[]} */
+  let headerLines = [];
+  /** @type {string[]} */
+  let samples = [];
+  let headerAccounted = false;
+  let bytesRead = 0;
+
+  for await (const record of iterateVcfRecords(filePath)) {
+    if (!headerAccounted) {
+      headerLines = record.headerLines;
+      samples = record.samples;
+      for (const h of headerLines) bytesRead += Buffer.byteLength(h, 'utf8') + 1;
+      headerAccounted = true;
+    }
+    if (record.originalLine) {
+      bytesRead += Buffer.byteLength(record.originalLine, 'utf8') + 1;
+    }
+    if (bytesRead > maxBytes) {
+      throw new Error(
+        `Error parsing VCF file: VCF input exceeds maxDecompressedInputBytes (${maxBytes} bytes). Use --stream for bounded-memory processing.`
+      );
+    }
+    for (const entry of record.entries) {
+      const previous = vcfRecordMap.get(entry.key);
+      if (previous) {
+        previous.records ||= [{ ...previous, genotypes: new Map(previous.genotypes) }];
+        previous.records.push(entry);
+        // Conflicting independent observations are uncertain for inheritance.
+        for (const [sample, gt] of previous.genotypes) {
+          if (gt !== entry.genotypes.get(sample)) previous.genotypes.set(sample, './.');
+        }
+      } else {
+        vcfRecordMap.set(entry.key, entry);
+        if (!entry.passthrough) variantsToProcess.push(entry.key);
+      }
+    }
   }
+  const headerText = headerLines.join('\n');
+  return { variantsToProcess, vcfRecordMap, headerText, headerLines, samples };
 }
 
 /** Parse complete VCF text with the same original-record and genotype contracts as the file reader.

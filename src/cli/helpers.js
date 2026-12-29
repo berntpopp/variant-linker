@@ -6,6 +6,7 @@ const Debug = require('debug');
 const defaults = require('../../config/cliDefaults.json');
 const { parseProxyConfig, resolveRequestOptions } = require('../apiHelper');
 const { parseVcfVariant } = require('../assemblyConverter');
+const { readTextMaybeGzipSync } = require('../utils/gunzipStream');
 const debug = Debug('variant-linker:main');
 /** @param {unknown} error */
 function handleError(error) {
@@ -39,7 +40,7 @@ function readConfigFile(configFilePath) {
 /** @param {string} filePath */
 function readVariantsFromFile(filePath) {
   try {
-    const content = fs.readFileSync(filePath, 'utf8');
+    const content = readTextMaybeGzipSync(filePath);
     // Split by newlines and filter out empty lines
     return content
       .split('\n')

@@ -1,7 +1,9 @@
 {
   "output": "JSON",
   "assembly": "hg38",
-  "chunkSize": 100,
+  "chunkSize": 200,
+  "maxRetainedStreamEntries": 4096,
+  "maxDecompressedInputBytes": 268435456,
   "compactJson": false,
   "recoderOptions": { "vcf_string": "1" },
   "vepOptions": { "CADD": "1", "hgvs": "1", "merged": "1", "mane": "1" }

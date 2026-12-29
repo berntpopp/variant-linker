@@ -16,6 +16,8 @@ module.exports = {
       crypto: false,
       os: false,
       readline: false,
+      zlib: false,
+      stream: false,
     },
   },
   performance: { hints: false },

@@ -8,6 +8,7 @@
 
 const fs = require('fs').promises;
 const debug = require('debug')('variant-linker:ped-reader');
+const { readTextMaybeGzip } = require('./utils/gunzipStream');
 
 /**
  * Reads and parses a standard 6-column PED file.
@@ -32,7 +33,7 @@ const debug = require('debug')('variant-linker:ped-reader');
 async function readPedigree(filePath) {
   try {
     // Read directly so path checks cannot race with acquisition.
-    const fileContent = await fs.readFile(filePath, 'utf8');
+    const fileContent = await readTextMaybeGzip(filePath, { readFile: fs.readFile });
 
     return parsePedigreeText(fileContent);
   } catch (error) {

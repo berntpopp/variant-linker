@@ -32,6 +32,10 @@ async function processVcfStream(params) {
   common.destination = destination;
   common.calculateInheritance = false;
   common.vcfRecordMap = new Map();
+  const effectiveChunkSize = params.chunkSize ?? defaults.chunkSize;
+  const maxRetained =
+    /** @type {{ maxRetainedStreamEntries?: number }} */ (params).maxRetainedStreamEntries ??
+    defaults.maxRetainedStreamEntries;
   let first = true;
   /** @type {string[]} */
   let chunk = [];
@@ -43,9 +47,19 @@ async function processVcfStream(params) {
     common.vcfRecordMap = new Map();
   }
   try {
-    for await (const record of iterateVcfRecords(params.vcfInput)) {
+    for await (const record of iterateVcfRecords(params.vcfInput, { parseGenotypes: false })) {
       common.vcfHeaderLines = record.headerLines;
       common.samples = record.samples;
+      /** @type {Set<string>} */
+      const novelKeys = new Set();
+      for (const entry of record.entries) {
+        if (!entry.passthrough && !common.vcfRecordMap.has(entry.key)) {
+          novelKeys.add(entry.key);
+        }
+      }
+      if (chunk.length > 0 && chunk.length + novelKeys.size > effectiveChunkSize) {
+        await flush();
+      }
       for (const entry of record.entries) {
         retainedEntries++;
         const previous = common.vcfRecordMap.get(entry.key);
@@ -57,7 +71,7 @@ async function processVcfStream(params) {
           if (!entry.passthrough) chunk.push(entry.key);
         }
       }
-      if (retainedEntries >= (params.chunkSize ?? defaults.chunkSize)) await flush();
+      if (chunk.length >= effectiveChunkSize || retainedEntries >= maxRetained) await flush();
     }
     if (retainedEntries) await flush();
     if (first && !common.streamState.failed) {
