@@ -33,6 +33,16 @@ function resolveRequestOptions(options = {}) {
     maxRetryDelayMs: options.maxRetryDelayMs ?? apiConfig.requests.maxRetryDelayMs,
     postConcurrency: options.postConcurrency ?? apiConfig.requests.postConcurrency,
   };
+  let parsedBaseUrl;
+  try {
+    parsedBaseUrl = new URL(resolved.baseUrl);
+  } catch {
+    throw new Error('Invalid baseUrl: expected an http:// or https:// URL');
+  }
+  if (!['http:', 'https:'].includes(parsedBaseUrl.protocol))
+    throw new Error(`Unsupported baseUrl protocol "${parsedBaseUrl.protocol}"`);
+  if (parsedBaseUrl.search || parsedBaseUrl.hash)
+    throw new Error('baseUrl must not contain query parameters or a URL fragment');
   for (const key of /** @type {const} */ ([
     'timeoutMs',
     'deadlineMs',
@@ -95,6 +105,7 @@ function abortable(promise, signal) {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason || new Error('Request cancelled'));
     if (signal.aborted) {
+      promise.catch(() => {});
       abort();
       return;
     }

@@ -11,9 +11,10 @@ function isRecord(value) {
 function detectInputFormat(variant) {
   if (!variant) throw new Error('No variant provided.');
   const cleaned = variant.trim().replace(/^chr/i, '');
-  if (/^[0-9XYM]+:\d+-\d+:(DEL|DUP|CNV|CUSTOM|INS|INV)$/i.test(cleaned)) return 'CNV';
+  if (/^(?:[0-9XY]+|MT?):\d+-\d+:(DEL|DUP|CNV|CUSTOM|INS|INV)$/i.test(cleaned)) return 'CNV';
   // SPDI (accession:position:deleted:inserted) counts from 0, so the recoder must resolve it.
-  if (/^[A-Z]{2}_\d+\.\d+:\d+:/i.test(cleaned)) return 'HGVS';
+  if (/^(?:[A-Z]{2}_\d+|(?:CM|CP)\d+|LRG_\d+(?:t\d+)?|ENS[A-Z]*\d+)(?:\.\d+)?:\d+:/i.test(cleaned))
+    return 'HGVS';
   return parseVcfVariant(cleaned) ? 'VCF' : 'HGVS';
 }
 /** @param {string} variant */
@@ -28,6 +29,19 @@ function stripTranscriptVersion(variant) {
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
+/** Return true when a recoder error warrants stripping the RefSeq transcript version.
+ * Excludes transport/abort/5xx/429 errors and structural response corruption.
+ * @param {unknown} error
+ */
+function isTranscriptFallbackError(error) {
+  const status = /** @type {{response?: {status?: number}}} */ (error)?.response?.status;
+  if (status === 400) return true;
+  if (status !== undefined) return false;
+  const code = /** @type {{code?: string}} */ (error)?.code;
+  if (code) return false;
+  const message = errorMessage(error);
+  return !/cancel|abort|deadline|must be an array|identity|duplicate|conflicting/i.test(message);
+}
 
 /** @param {string} variant @returns {CoordinateVariant} */
 function formatCoordinateVariant(variant) {
@@ -40,7 +54,7 @@ function formatCoordinateVariant(variant) {
       vcfString: `${chr}-${pos}-${ref}-${alt}`,
     };
   }
-  const cnv = /^(?:chr)?([0-9XYM]+):(\d+)-(\d+):(DEL|DUP|CNV|CUSTOM|INS|INV)$/i.exec(
+  const cnv = /^(?:chr)?([0-9XY]+|MT?):(\d+)-(\d+):(DEL|DUP|CNV|CUSTOM|INS|INV)$/i.exec(
     variant.trim()
   );
   if (
@@ -77,7 +91,8 @@ function vcfVariantKey({ CHROM, POS, REF, ALT = [], INFO = {} }, index) {
   // SVLEN has one value per ALT; its sign depends on the VCF version.
   const length = lengths.length === ALT.length ? Math.abs(Number(lengths[index])) : NaN;
   // An insertion lies between POS and POS+1 whatever its length.
-  if (type === 'INS') return `${key}-${POS}${length > 0 ? `-${length}` : ''}`;
+  if (type === 'INS')
+    return `${key}-${POS}${Number.isSafeInteger(length) && length > 0 ? `-${length}` : ''}`;
   const ends = [Number([INFO.END].flat()[0]), POS + length].filter(
     (end) => Number.isSafeInteger(end) && end > POS
   );
@@ -93,7 +108,11 @@ function formatVcfKey(key) {
   // Contig names and breakend ALTs may contain hyphens, so anchor on POS and REF.
   const parts = key.split('-');
   const at = parts.findIndex(
-    (part, index) => index > 0 && /^\d+$/.test(part) && /^[A-Z]+$/i.test(parts[index + 1])
+    (part, index) =>
+      index > 0 &&
+      /^\d+$/.test(part) &&
+      typeof parts[index + 1] === 'string' &&
+      /^[ACGTN]+$/i.test(parts[index + 1])
   );
   const allele = parts.slice(at + 2).join('-');
   if (at < 1 || !allele) throw new Error(`Invalid VCF variant key "${key}"`);
@@ -155,22 +174,17 @@ function recodedVariants(result, variant) {
   // The recoder repeats an allele on its LRG sequence; keep that only without a genomic one.
   const genomic = variants.filter(({ standardKey }) => !standardKey.startsWith('LRG_'));
   // Ensembl returns the alleles of an rsID in random order.
-  return (genomic.length ? genomic : variants).sort((a, b) =>
-    a.standardKey < b.standardKey ? -1 : 1
-  );
-}
-/** @param {unknown} variantData @param {string} variant */
-async function processVariantRecoderResponse(variantData, variant) {
-  if (!Array.isArray(variantData) || variantData.length !== 1)
-    throw new Error(`Variant Recoder did not return valid data for variant "${variant}"`);
-  const first = recodedVariants(variantData[0], variant)[0];
-  return { vcfString: first.vcfString };
+  return (genomic.length ? genomic : variants).sort((a, b) => {
+    if (a.standardKey !== b.standardKey) return a.standardKey < b.standardKey ? -1 : 1;
+    if (a.allele !== b.allele) return a.allele < b.allele ? -1 : 1;
+    return 0;
+  });
 }
 module.exports = {
   detectInputFormat,
   hasTranscriptVersion,
   stripTranscriptVersion,
-  processVariantRecoderResponse,
+  isTranscriptFallbackError,
   formatCoordinateVariant,
   vcfVariantKey,
   formatVcfKey,

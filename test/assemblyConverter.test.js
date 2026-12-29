@@ -7,7 +7,6 @@ const {
   liftOverCoordinates,
   parseVcfVariant,
   constructRegionString,
-  constructLiftedVariant,
 } = require('../src/assemblyConverter');
 
 describe('assemblyConverter', () => {
@@ -301,77 +300,6 @@ describe('assemblyConverter', () => {
 
       const result = constructRegionString(parsedVariant);
       expect(result).to.equal('1:247249719-247249719');
-    });
-  });
-
-  describe('constructLiftedVariant', () => {
-    it('should construct lifted variant string', () => {
-      const parsedVariant = {
-        chr: '7',
-        pos: 140453136,
-        ref: 'C',
-        alt: 'T',
-      };
-
-      const mapping = {
-        mapped: {
-          seq_region_name: '7',
-          start: 140753336,
-          end: 140753336,
-          strand: 1,
-          coord_system: 'chromosome',
-          assembly: 'GRCh38',
-        },
-      };
-
-      const result = constructLiftedVariant(parsedVariant, mapping);
-      expect(result).to.equal('7-140753336-C-T');
-    });
-
-    it('should handle chromosome name changes', () => {
-      const parsedVariant = {
-        chr: '1',
-        pos: 12345,
-        ref: 'N',
-        alt: 'G',
-      };
-
-      const mapping = {
-        mapped: {
-          seq_region_name: 'chr1', // Different format in GRCh38
-          start: 12346,
-          end: 12346,
-          strand: 1,
-          coord_system: 'chromosome',
-          assembly: 'GRCh38',
-        },
-      };
-
-      const result = constructLiftedVariant(parsedVariant, mapping);
-      expect(result).to.equal('chr1-12346-N-G');
-    });
-
-    it('should preserve complex alleles', () => {
-      const parsedVariant = {
-        chr: '2',
-        pos: 98765,
-        ref: 'ATCG',
-        alt: 'A',
-      };
-
-      const mapping = {
-        mapped: {
-          seq_region_name: '2',
-          start: 98766,
-          end: 98766,
-          strand: 1,
-          coord_system: 'chromosome',
-          assembly: 'GRCh38',
-        },
-      };
-
-      const result = constructLiftedVariant(parsedVariant, mapping);
-      expect(result).to.equal('2-98766-ATCG-A');
     });
   });
 });

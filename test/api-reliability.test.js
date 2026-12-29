@@ -273,16 +273,52 @@ describe('API reliability contracts', () => {
     await assert.rejects(recoder(['rs1']), /objects/);
     sinon.stub(axios, 'get').resolves({ data: [null] });
     await assert.rejects(require('../src/variantRecoder')('rs1'), /objects/);
-    await assert.rejects(require('../src/vepHgvsAnnotation')('NC_1:g.100A>C', ''), /objects/);
   });
 
   it('passes isolated contexts through single-variant wrappers', async () => {
     const transport = sinon.stub(axios, 'get').resolves({ data: [{ input: 'test' }] });
     await require('../src/variantRecoder')('rs1', {}, false, null, { assembly: 'GRCh37' });
-    await require('../src/vepHgvsAnnotation')('NC_1:g.100A>C', '', {}, false, {
-      assembly: 'GRCh38',
-    });
+    await require('../src/variantRecoder')('rs1', {}, false, null, { assembly: 'GRCh38' });
     assert.match(transport.firstCall.args[0], /grch37/);
     assert.equal(new URL(transport.secondCall.args[0]).origin, 'https://rest.ensembl.org');
+  });
+
+  it('rejects non-http(s) baseUrl protocols and embedded query or fragment before transport', async () => {
+    const transport = sinon.stub(axios, 'get').resolves({ data: [] });
+    for (const baseUrl of [
+      'data:application/json,{"injected":true}#',
+      'file:///etc/passwd',
+      'ftp://example.test',
+      'https://example.test?foo=1',
+      'https://example.test#frag',
+      'not-a-url',
+    ]) {
+      await assert.rejects(
+        fetchApi('/endpoint', {}, false, 'GET', null, null, { baseUrl }),
+        /baseUrl|protocol|query|fragment/i
+      );
+    }
+    assert.equal(transport.callCount, 0);
+  });
+
+  it('attaches a rejection handler when abortable receives an already-aborted signal', async () => {
+    const { abortable } = require('../src/api/requestContext');
+    const controller = new AbortController();
+    controller.abort(new Error('already stopped'));
+    let unhandled = false;
+    const onUnhandled = () => {
+      unhandled = true;
+    };
+    process.once('unhandledRejection', onUnhandled);
+    try {
+      const rejectedLater = Promise.reject(new Error('late rejection'));
+      await assert.rejects(abortable(rejectedLater, controller.signal), /already stopped/);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      assert.equal(unhandled, false);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
   });
 });

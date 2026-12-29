@@ -243,6 +243,15 @@ describe('Shared per-origin request quota and cooldown', () => {
     scheduler.observe(url, { 'retry-after': '4e1' });
     await scheduler.acquire(url, signal(), Date.now() + 1000);
   });
+
+  it('adopts a fresh rate-limit window on rollover instead of pairing old zero quota with new reset', async () => {
+    const clock = sinon.useFakeTimers({ now: 1000000 });
+    const scheduler = createOriginScheduler();
+    scheduler.observe(url, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1' });
+    await clock.tickAsync(500);
+    scheduler.observe(url, { 'x-ratelimit-remaining': '54999', 'x-ratelimit-reset': '3600' });
+    await scheduler.acquire(url, signal(), Date.now() + 120000);
+  });
 });
 
 describe('Opt-in POST worker integration', () => {
@@ -255,9 +264,9 @@ describe('Opt-in POST worker integration', () => {
     }
     assert.equal(fetchApi.callCount, 0);
   });
-  for (const [name, key] of [
-    ['vepRegionsAnnotation', 'variants'],
-    ['variantRecoderPost', 'ids'],
+  for (const [name, key, expectedSize] of [
+    ['vepRegionsAnnotation', 'variants', 200],
+    ['variantRecoderPost', 'ids', 50],
   ]) {
     it(`${name} executes two bounded batches concurrently and preserves output order`, async () => {
       const clock = sinon.useFakeTimers();
@@ -278,14 +287,15 @@ describe('Opt-in POST worker integration', () => {
           },
         },
       });
-      const inputs = Array.from({ length: 1000 }, (_, index) => String(index));
+      const total = expectedSize * 5;
+      const inputs = Array.from({ length: total }, (_, index) => String(index));
       const result = wrapper(inputs, {}, false, null, { postConcurrency: 2 });
       await clock.runAllAsync();
       assert.deepEqual(
         (await result).map((entry) => entry.input),
         inputs
       );
-      assert.deepEqual(starts, [200, 200, 200, 200, 200]);
+      assert.deepEqual(starts, Array(5).fill(expectedSize));
       assert.equal(peak, 2);
     });
   }

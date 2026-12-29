@@ -20,12 +20,6 @@ describe('Validated liftover contracts', () => {
       '1:100-102'
     );
   });
-  it('reverse complements both alleles', () => {
-    assert.equal(
-      assembly.constructLiftedVariant(assembly.parseVcfVariant('1-100-A-C'), mapping()),
-      '2-200-T-G'
-    );
-  });
   it('never alters environment during an overlapping default request', async () => {
     const original = process.env.ENSEMBL_BASE_URL;
     let release;
@@ -85,5 +79,48 @@ describe('Validated liftover contracts', () => {
     const result = await assembly.liftOverVariant('1-100-ATG-A');
     assert.equal(result.variant, '2-199-GCA-G');
     assert(transport.getCalls().some((call) => call.args[0].includes('100-102')));
+  });
+
+  it('rejects path traversal and query or fragment characters in VCF contigs and liftover regions', async () => {
+    const transport = sinon.stub(axios, 'get').resolves({ data: { mappings: [] } });
+    for (const bad of [
+      '1/../../../info/ping?a=1-100-A-C',
+      '1#frag-100-A-C',
+      '..-100-A-C',
+      '1?x=1-100-A-C',
+    ]) {
+      assert.equal(assembly.parseVcfVariant(bad), null, bad);
+    }
+    for (const badRegion of ['../info/ping:1-1', '1?x=1:1-1', '1#frag:1-1']) {
+      await assert.rejects(assembly.liftOverCoordinates(badRegion), /region|invalid/i);
+    }
+    assert.equal(transport.callCount, 0);
+  });
+
+  it('fetches 64bp windows instead of 1bp per request when normalizing homopolymer indels', async () => {
+    let seqCalls = 0;
+    const reference = 'G' + 'A'.repeat(200); // 1-based positions 1..201: pos 1='G', pos 2..201='A'
+    sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (url.includes('/map/')) {
+        return {
+          data: {
+            mappings: [
+              {
+                original: { seq_region_name: '1', start: 100, end: 101, strand: 1 },
+                mapped: { seq_region_name: '2', start: 120, end: 121, strand: -1 },
+              },
+            ],
+          },
+        };
+      }
+      seqCalls++;
+      const [, start, end] = url.match(/(\d+)\.\.(\d+)/);
+      return { data: { seq: reference.slice(Number(start) - 1, Number(end)) } };
+    });
+    // GRCh37 1-100-TT-T -> reverse complement on GRCh38 is AA->A at pos 120..121, shifts left to pos 1 ('GA'->'G')
+    const result = await assembly.liftOverVariant('1-100-TT-T');
+    assert.equal(result.variant, '2-1-GA-G');
+    // 1 initial targetRef + 1 first base + 2 64bp windows = 4 sequence calls (instead of 120!)
+    assert(seqCalls <= 5, `Expected windowed sequence fetches, got ${seqCalls}`);
   });
 });

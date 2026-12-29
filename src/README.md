@@ -31,15 +31,6 @@ Handles the API call to VEP (Variant Effect Predictor) using genomic coordinates
   - Logs the request and response at different debug levels.
   - Returns the annotation data.
 
-### vepHgvsAnnotation.js
-
-Handles the API call to VEP (Variant Effect Predictor) using HGVS notation. It retrieves VEP annotations for a given HGVS notation.
-
-- **Functionality**:
-  - Sends a request to the VEP API using the HGVS endpoint.
-  - Logs the request and response at different debug levels.
-  - Returns the annotation data.
-
 ### convertVcfToEnsemblFormat.js
 
 Converts VCF notation to Ensembl region and allele format required by the VEP API.
@@ -76,7 +67,7 @@ Processes the linking between variant recoding and VEP annotations, filters, for
 1. **main.js**:
    - Sets up the CLI and parses arguments.
    - Detects input format (VCF or HGVS).
-   - Calls `processVariantLinking` with the provided variant, which internally calls `variantRecoder`, `vepRegionsAnnotation`, and `vepHgvsAnnotation`.
+   - Calls `analyzeVariant`, which internally calls `variantRecoder` / `variantRecoderPost` and `vepRegionsAnnotation`.
    - Calls `filterAndFormatResults` to filter and format the results.
    - Calls `outputResults` to display or save the final results.
 
@@ -86,16 +77,13 @@ Processes the linking between variant recoding and VEP annotations, filters, for
 3. **vepRegionsAnnotation.js**:
    - Fetches VEP annotations from the VEP API using genomic coordinates.
 
-4. **vepHgvsAnnotation.js**:
-   - Fetches VEP annotations from the VEP API using HGVS notation.
-
-5. **convertVcfToEnsemblFormat.js**:
+4. **convertVcfToEnsemblFormat.js**:
    - Converts VCF notation to the required Ensembl format for the VEP API.
 
-6. **scoring.js**:
+5. **scoring.js**:
    - Reads and applies scoring configurations to VEP annotations.
 
-7. **variantLinkerProcessor.js**:
+6. **variantLinkerProcessor.js**:
    - Orchestrates the data processing, filtering, and formatting.
 
 ## Default Parameters

@@ -340,14 +340,14 @@ describe('Core acquisition identity and accounting', () => {
     );
   });
 
-  it('validates recoder payloads without coercing invalid VCF values', async () => {
-    const { processVariantRecoderResponse } = require('../src/core/input');
-    for (const value of [null, [], [null], [{ A: {} }], [{ A: { vcf_string: [null, {}, 7] } }]]) {
-      await assert.rejects(processVariantRecoderResponse(value, 'rs1'), /Variant Recoder|No valid/);
+  it('validates recoder payloads without coercing invalid VCF values', () => {
+    const { recodedVariants } = require('../src/core/input');
+    for (const value of [null, [], {}, { A: {} }, { A: { vcf_string: [null, {}, 7] } }]) {
+      assert.throws(() => recodedVariants(value, 'rs1'), /Variant Recoder|No valid/);
     }
-    assert.deepEqual(
-      await processVariantRecoderResponse([{ vcf_string: ['chr1:100:A:C'] }], 'rs1'),
-      { vcfString: '1-100-A-C' }
+    assert.equal(
+      recodedVariants({ vcf_string: ['chr1:100:A:C'] }, 'rs1')[0].vcfString,
+      '1-100-A-C'
     );
   });
 
@@ -381,5 +381,154 @@ describe('Core acquisition identity and accounting', () => {
     assert.equal(result.originalToLiftedMap['2-200-A-C'], '1-100-A-C');
     assert.notEqual(result.liftoverMeta['1-101-A-C'].status, 'success');
     assert.match(result.liftoverMeta['1-101-A-C'].message, /same target identity/);
+  });
+
+  it('deduplicates repeated liftover variants and supports bounded concurrency', async () => {
+    const clock = sinon.useFakeTimers();
+    let active = 0;
+    let peak = 0;
+    const get = sinon.stub(axios, 'get').callsFake(async (url) => {
+      if (url.includes('/map/')) {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 150);
+        });
+        active--;
+        const pos = Number(url.match(/1:(\d+)-/)[1]);
+        return {
+          data: {
+            mappings: [
+              {
+                original: { seq_region_name: '1', start: pos, end: pos, strand: 1 },
+                mapped: { seq_region_name: '1', start: pos + 1000, end: pos + 1000, strand: 1 },
+              },
+            ],
+          },
+        };
+      }
+      return { data: { seq: 'A' } };
+    });
+    const pendingResult = performLiftover(['1-100-A-C', '1-100-A-C', '1-200-A-C'], false, {
+      postConcurrency: 2,
+    });
+    await clock.runAllAsync();
+    const result = await pendingResult;
+    assert.deepEqual(result.liftedVariants, ['1-1100-A-C', '1-1100-A-C', '1-1200-A-C']);
+    // 2 unique variants × 2 GETs (map + sequence) = 4 GETs (not 6!)
+    assert.equal(get.callCount, 4);
+    assert.equal(peak, 2);
+  });
+
+  it('deduplicates VCF VEP inputs and protects VCF identity fields from response overwrite', async () => {
+    const sent = [];
+    sinon.stub(axios, 'post').callsFake(async (_url, body) => {
+      sent.push(body.variants);
+      return {
+        data: body.variants.map((input) => ({
+          input,
+          originalInput: 'forged',
+          variantKey: 'forged',
+          inputFormat: 'forged',
+          transcript_consequences: [],
+        })),
+      };
+    });
+    const result = await analyzeVariant({
+      vcfInput: true,
+      variants: ['1-100-G-<INS>-100-300', '1-100-G-<INS>-100-500'],
+    });
+    assert.deepEqual(sent, [['1 100 . G <INS> . . SVTYPE=INS;END=100']]);
+    assert.equal(result.annotationData.length, 2);
+    assert.equal(result.annotationData[0].variantKey, '1-100-G-<INS>-100-300');
+    assert.equal(result.annotationData[1].variantKey, '1-100-G-<INS>-100-500');
+    assert.equal(result.annotationData[0].originalInput, '1-100-G-<INS>-100-300');
+    assert.equal(result.annotationData[0].inputFormat, 'VCF');
+  });
+
+  it('classifies MT CNVs and accession-prefixed SPDI correctly, and parses hyphenated VCF contigs', () => {
+    const { detectInputFormat, formatVcfKey, vcfVariantKey } = require('../src/core/input');
+    assert.equal(detectInputFormat('MT:100-200:DEL'), 'CNV');
+    assert.equal(detectInputFormat('chrMT:100-200:DUP'), 'CNV');
+    for (const spdi of ['NC_000001:12345:A:G', 'CM000663.2:12345:A:G', 'LRG_1:100:A:G']) {
+      assert.equal(detectInputFormat(spdi), 'HGVS', spdi);
+    }
+    assert.equal(formatVcfKey('contig-1-ABC-500-G-T'), 'contig-1-ABC 500 . G T . . .');
+    assert.equal(
+      vcfVariantKey({ CHROM: '1', POS: 100, REF: 'G', ALT: ['<INS>'], INFO: { SVLEN: 300.5 } }, 0),
+      '1-100-G-<INS>-100'
+    );
+  });
+
+  it('applies RefSeq transcript-version fallback on HTTP 400 and in batch mode, and merges VEP calls', async () => {
+    const singleRecoder = sinon.stub();
+    singleRecoder
+      .onFirstCall()
+      .rejects(Object.assign(new Error('bad request'), { response: { status: 400 } }));
+    singleRecoder.onSecondCall().resolves([{ A: { vcf_string: ['1-100-A-C'] } }]);
+    const single = await processSingleVariant(
+      'NM_123.2:c.1A>C',
+      {},
+      {
+        ...dependencies,
+        variantRecoder: singleRecoder,
+      }
+    );
+    assert.equal(single.transcriptVersionFallback.fallbackVariant, 'NM_123:c.1A>C');
+    assert.equal(single.annotationData[0].variantKey, '1-100-A-C');
+
+    const batchRecoder = sinon.stub();
+    batchRecoder.onFirstCall().resolves([{ input: 'NM_123.2:c.1A>C', error: 'Unable to parse' }]);
+    batchRecoder
+      .onSecondCall()
+      .resolves([{ A: { input: 'NM_123:c.1A>C', vcf_string: ['1-100-A-C'] } }]);
+    const vepCalls = [];
+    const batch = await processBatchVariants(
+      ['NM_123.2:c.1A>C', '1-200-A-G', '1:500-600:DEL'],
+      {},
+      {
+        variantRecoderPost: batchRecoder,
+        vepRegionsAnnotation: async (inputs) => {
+          vepCalls.push(inputs);
+          return inputs.map((input) => ({ input }));
+        },
+      }
+    );
+    assert.equal(batchRecoder.callCount, 2);
+    // VCF + recoded HGVS share one 8-column VCF POST; 5-column CNV uses its own POST.
+    assert.equal(vepCalls.length, 2);
+    assert.deepEqual(vepCalls[0], ['1 200 . A G . . .', '1 100 . A C . . .']);
+    assert.deepEqual(vepCalls[1], ['1 500 600 deletion 1']);
+    assert.equal(batch.annotationData.length, 3);
+    assert.equal(batch.annotationData[0].variantKey, '1-100-A-C');
+    assert.equal(batch.annotationData[0].originalInput, 'NM_123.2:c.1A>C');
+    assert.equal(Object.hasOwn(batch.annotationData[0], 'vcfInfo'), false);
+    assert.equal(Object.hasOwn(batch.annotationData[1], 'vcfInfo'), false);
+    assert.deepEqual(batch.annotationData[2].vcfInfo, { END: 600, SVTYPE: 'DEL' });
+  });
+
+  it('honors ENSEMBL_BASE_URL in library analyzeVariant when assembly is omitted and handles jsonPieces with pickOutput', async () => {
+    const previous = process.env.ENSEMBL_BASE_URL;
+    process.env.ENSEMBL_BASE_URL = 'https://mirror.example.test';
+    try {
+      const post = sinon.stub(axios, 'post').resolves({
+        data: [
+          {
+            input: '1 100 . A C . . .',
+            transcript_consequences: [{ transcript_id: 'T1', pick: 1 }, { transcript_id: 'T2' }],
+          },
+        ],
+      });
+      const result = await analyzeVariant({
+        variant: '1-100-A-C',
+        output: 'JSON',
+        pickOutput: true,
+        jsonPieces: true,
+      });
+      assert.match(post.firstCall.args[0], /^https:\/\/mirror\.example\.test\//);
+      assert.equal(result.annotationData[0].transcript_consequences.length, 1);
+    } finally {
+      if (previous === undefined) delete process.env.ENSEMBL_BASE_URL;
+      else process.env.ENSEMBL_BASE_URL = previous;
+    }
   });
 });

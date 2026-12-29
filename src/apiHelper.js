@@ -96,13 +96,17 @@ async function fetchApi(
     if (context.postConcurrency > 1) pacedOrigins.add(url.origin);
     const verb = method.toUpperCase();
     if (!['GET', 'POST'].includes(verb)) throw new Error(`Unsupported HTTP method: ${verb}`);
-    const body = JSON.parse(canonicalJson(requestBody));
-    const key = canonicalJson({
-      method: verb,
-      url: url.href,
-      assembly: context.assembly,
-      body: verb === 'POST' ? body : null,
-    });
+    const canonicalBody =
+      requestBody === null || requestBody === undefined ? null : canonicalJson(requestBody);
+    const body = canonicalBody === null ? null : JSON.parse(canonicalBody);
+    const key = cacheEnabled
+      ? canonicalJson({
+          method: verb,
+          url: url.href,
+          assembly: context.assembly,
+          body: verb === 'POST' ? body : null,
+        })
+      : '';
     if (cacheEnabled) {
       const cached = await abortable(getCacheAsync(key), signal);
       if (cached !== null && cached !== undefined) return /** @type {T} */ (cached);

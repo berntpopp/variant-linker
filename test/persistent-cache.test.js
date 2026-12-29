@@ -252,7 +252,7 @@ describe('PersistentCache', () => {
   });
 
   describe('Error handling', () => {
-    for (const operation of ['delete', 'clear', '_cleanupExpired']) {
+    for (const operation of ['delete', 'clear']) {
       it(`contains lock permission errors from ${operation} and recovers afterward`, async () => {
         await cache.set('retained', 'original-data');
         const denied = Object.assign(

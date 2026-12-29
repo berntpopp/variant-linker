@@ -3,6 +3,7 @@ const {
   detectInputFormat,
   hasTranscriptVersion,
   stripTranscriptVersion,
+  isTranscriptFallbackError,
   recodedVariants,
   formatCoordinateVariant,
   errorMessage,
@@ -45,10 +46,7 @@ async function processSingleVariant(variant, params, dependencies) {
     try {
       resolved = await recode(variant);
     } catch (originalError) {
-      if (
-        !hasTranscriptVersion(variant) ||
-        !errorMessage(originalError).includes('No valid VCF string found')
-      )
+      if (!hasTranscriptVersion(variant) || !isTranscriptFallbackError(originalError))
         throw originalError;
       const fallbackVariant = stripTranscriptVersion(variant);
       try {

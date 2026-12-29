@@ -1,16 +1,70 @@
 'use strict';
 const { LRUCache } = require('lru-cache');
 const PersistentCache = require('./PersistentCache');
+const apiConfig = require('../../config/apiConfig.json');
 const debug = require('debug')('variant-linker:cache-manager');
-/** @typedef {{memory?: {maxSize?: number, ttl?: number}, persistent?: import('./PersistentCache').PersistentConfig}} CacheConfig */
+/** @typedef {{memory?: {maxSize?: number, maxBytes?: number, ttl?: number}, persistent?: import('./PersistentCache').PersistentConfig}} CacheConfig */
+
+/** Cheap bounded byte estimator for L1 memory cache entries (always >= 1).
+ * @param {unknown} value @returns {number}
+ */
+function estimateBytes(value) {
+  let bytes = 0;
+  let visited = 0;
+  const maxNodes = 4096;
+  /** @type {unknown[]} */
+  const stack = [value];
+  while (stack.length && visited < maxNodes) {
+    const current = stack.pop();
+    visited++;
+    if (typeof current === 'string') {
+      bytes += 16 + current.length * 2;
+    } else if (typeof current === 'number' || typeof current === 'boolean') {
+      bytes += 8;
+    } else if (current && typeof current === 'object') {
+      if (Array.isArray(current)) {
+        bytes += 32 + current.length * 8;
+        if (current.length > 32) {
+          let sample = 0;
+          const picks = 8;
+          for (let i = 0; i < picks; i++) {
+            sample += estimateBytes(current[i]) + estimateBytes(current[current.length - 1 - i]);
+          }
+          bytes += Math.round((sample / (picks * 2)) * current.length);
+        } else {
+          for (let i = 0; i < current.length && visited + stack.length < maxNodes; i++)
+            stack.push(current[i]);
+        }
+      } else {
+        const keys = Object.keys(current);
+        bytes += 48 + keys.length * 16;
+        for (let i = 0; i < keys.length && visited + stack.length < maxNodes; i++) {
+          const key = keys[i];
+          bytes += key.length * 2;
+          stack.push(/** @type {Record<string, unknown>} */ (current)[key]);
+        }
+      }
+    } else {
+      bytes += 8;
+    }
+  }
+  return Math.max(1, bytes);
+}
+
 /** Two-tier cache with fixed expirations; reads never extend source TTL. */
 class CacheManager {
   /** @param {CacheConfig} [config] */
   constructor(config = {}) {
     this.config = config;
+    const defaultMaxBytes = apiConfig.cache?.memory?.maxBytes ?? 67108864;
+    const maxBytes = config.memory?.maxBytes ?? defaultMaxBytes;
+    if (!Number.isFinite(maxBytes) || maxBytes <= 0)
+      throw new Error('memory.maxBytes must be a positive finite number');
     /** @type {LRUCache<string, {}>} */
     this.memoryCache = new LRUCache({
       max: config.memory?.maxSize || 100,
+      maxSize: maxBytes,
+      sizeCalculation: (value, key) => estimateBytes(value) + key.length * 2,
       ttl: config.memory?.ttl ?? 300000,
       allowStale: false,
       updateAgeOnGet: false,
@@ -73,6 +127,7 @@ class CacheManager {
       memory: {
         size: this.memoryCache.size,
         maxSize: this.memoryCache.max,
+        maxBytes: this.memoryCache.maxSize,
         calculatedSize: this.memoryCache.calculatedSize || 0,
         ttl: this.memoryCache.ttl,
         itemCount: this.memoryCache.size,
@@ -84,7 +139,14 @@ class CacheManager {
     };
   }
   getConfig() {
-    return { ...this.config, memory: { maxSize: this.memoryCache.max, ttl: this.memoryCache.ttl } };
+    return {
+      ...this.config,
+      memory: {
+        maxSize: this.memoryCache.max,
+        maxBytes: this.memoryCache.maxSize,
+        ttl: this.memoryCache.ttl,
+      },
+    };
   }
 }
 module.exports = CacheManager;

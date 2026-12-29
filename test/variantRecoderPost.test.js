@@ -154,7 +154,8 @@ describe('variantRecoderPost', () => {
   });
 
   it('should handle exact chunk size boundary', async function () {
-    const exactSizeVariantArray = Array.from({ length: 200 }, (_, i) => `rs${i + 1}`);
+    const chunkSize = apiConfig.ensembl.recoderPostChunkSize;
+    const exactSizeVariantArray = Array.from({ length: chunkSize }, (_, i) => `rs${i + 1}`);
     const mockExactResponse = exactSizeVariantArray.map((variant) => ({
       input: variant,
       id: variant,
@@ -169,7 +170,7 @@ describe('variantRecoderPost', () => {
       .post(`${apiConfig.ensembl.endpoints.variantRecoderBase}/homo_sapiens`)
       .query(true)
       .reply(function (uri, requestBody) {
-        expect(requestBody.ids).to.have.lengthOf(200);
+        expect(requestBody.ids).to.have.lengthOf(chunkSize);
         expect(requestBody.ids).to.deep.equal(exactSizeVariantArray);
         return [200, mockExactResponse];
       });
@@ -177,13 +178,13 @@ describe('variantRecoderPost', () => {
     const result = await variantRecoderPost(exactSizeVariantArray);
 
     // Verify all results were processed correctly
-    expect(result).to.be.an('array').with.lengthOf(200);
+    expect(result).to.be.an('array').with.lengthOf(chunkSize);
 
     // Check first and last variants
     expect(result[0]).to.have.property('input', 'rs1');
     expect(result[0]).to.have.property('id', 'rs1');
-    expect(result[199]).to.have.property('input', 'rs200');
-    expect(result[199]).to.have.property('id', 'rs200');
+    expect(result[chunkSize - 1]).to.have.property('input', `rs${chunkSize}`);
+    expect(result[chunkSize - 1]).to.have.property('id', `rs${chunkSize}`);
   });
 
   it('should respect a custom chunk size from config', function () {

@@ -8,6 +8,9 @@ const { getBaseUrl } = require('./configHelper');
 /** @typedef {import('./apiHelper').RequestOptions} RequestOptions */
 /** @typedef {import('./apiHelper').ProxyConfig} ProxyConfig */
 
+const SAFE_CONTIG = /^[A-Za-z0-9._*]+$/;
+const SAFE_REGION = /^([A-Za-z0-9._*]+):(\d+(?:-\d+)?(?::-?1)?)$/;
+
 /** Map a complete GRCh37 region with an immutable source assembly context.
  * @param {string} region @param {boolean} [cacheEnabled] @param {RequestOptions} [requestOptions]
  * @param {ProxyConfig} [proxyConfig]
@@ -19,7 +22,11 @@ async function liftOverCoordinates(
   requestOptions = {},
   proxyConfig = null
 ) {
-  const endpoint = apiConfig.ensembl.endpoints.assemblyMap.replace(':region', region);
+  const match = typeof region === 'string' ? SAFE_REGION.exec(region.trim()) : null;
+  if (!match || match[1].includes('..'))
+    throw new Error(`Invalid liftover region "${String(region)}"`);
+  const safeRegion = `${encodeURIComponent(match[1])}:${match[2]}`;
+  const endpoint = apiConfig.ensembl.endpoints.assemblyMap.replace(':region', safeRegion);
   return fetchApi(endpoint, {}, cacheEnabled, 'GET', null, proxyConfig, {
     ...requestOptions,
     assembly: 'GRCh37',
@@ -32,8 +39,14 @@ async function liftOverCoordinates(
  */
 function parseVcfVariant(variant) {
   if (typeof variant !== 'string') return null;
-  const match = /^(?:chr)?([^:\s-]+)[:-](\d+)[:-]([ACGTN]+)[:-]([ACGTN]+)$/i.exec(variant);
-  if (!match || !Number.isSafeInteger(Number(match[2])) || Number(match[2]) < 1) return null;
+  const match = /^(?:chr)?([A-Za-z0-9._*]+)[:-](\d+)[:-]([ACGTN]+)[:-]([ACGTN]+)$/i.exec(variant);
+  if (
+    !match ||
+    match[1].includes('..') ||
+    !Number.isSafeInteger(Number(match[2])) ||
+    Number(match[2]) < 1
+  )
+    return null;
   return {
     chr: match[1],
     pos: Number(match[2]),
@@ -54,24 +67,21 @@ function reverseComplement(allele) {
     .map((base) => complement[base])
     .join('');
 }
-/** This low-level helper transforms strand; liftOverVariant additionally verifies and normalizes.
- * @param {ParsedVariant} variant @param {Mapping} mapping
- */
-function constructLiftedVariant(variant, mapping) {
-  const reverse = mapping.mapped.strand === -1;
-  return `${mapping.mapped.seq_region_name}-${mapping.mapped.start}-${reverse ? reverseComplement(variant.ref) : variant.ref}-${reverse ? reverseComplement(variant.alt) : variant.alt}`;
-}
 
 /** @param {string} chr @param {number} start @param {number} end
  * @param {boolean} cacheEnabled @param {RequestOptions} context
  * @param {ProxyConfig} proxyConfig @returns {Promise<string>}
  */
 async function referenceSequence(chr, start, end, cacheEnabled, context, proxyConfig) {
+  if (!SAFE_CONTIG.test(chr) || chr.includes('..'))
+    throw new Error(`Invalid target contig "${chr}"`);
   if (start < 1 || end < start)
     throw new Error('Cannot anchor lifted variant before chromosome start');
+  const region = `${encodeURIComponent(chr)}:${start}..${end}:1`;
+  const endpoint = apiConfig.ensembl.endpoints.sequenceRegion.replace(':region', region);
   /** @type {{seq?: string}} */
   const response = await fetchApi(
-    `/sequence/region/human/${chr}:${start}..${end}:1`,
+    endpoint,
     { coord_system_version: 'GRCh38' },
     cacheEnabled,
     'GET',
@@ -140,23 +150,33 @@ async function liftOverVariant(
   );
   if (ref !== targetRef) throw new Error('Target reference mismatch after liftover');
   // Suffix trimming and left extension also reanchor reverse-strand indels.
+  // Fetch a single anchor base first, then 64bp windows for homopolymers/repeats.
+  let prefixStart = pos;
+  let prefixSeq = '';
   let shifts = 0;
   while (ref.length !== alt.length && ref.at(-1) === alt.at(-1)) {
     if (++shifts > 1000) throw new Error('Liftover normalization exceeds 1000 bases');
     ref = ref.slice(0, -1);
     alt = alt.slice(0, -1);
     if (!ref || !alt) {
-      const preceding = await referenceSequence(
-        mapped.seq_region_name,
-        pos - 1,
-        pos - 1,
-        cacheEnabled,
-        requestOptions,
-        proxyConfig
-      );
+      const neededPos = pos - 1;
+      if (neededPos < prefixStart) {
+        const windowSize = shifts === 1 ? 1 : 64;
+        const fetchStart = Math.max(1, neededPos - windowSize + 1);
+        prefixSeq = await referenceSequence(
+          mapped.seq_region_name,
+          fetchStart,
+          neededPos,
+          cacheEnabled,
+          requestOptions,
+          proxyConfig
+        );
+        prefixStart = fetchStart;
+      }
+      const preceding = prefixSeq[neededPos - prefixStart];
       ref = preceding + ref;
       alt = preceding + alt;
-      pos--;
+      pos = neededPos;
     }
   }
   while (ref.length > 1 && alt.length > 1 && ref.at(-1) === alt.at(-1)) {
@@ -184,6 +204,5 @@ module.exports = {
   liftOverCoordinates,
   parseVcfVariant,
   constructRegionString,
-  constructLiftedVariant,
   liftOverVariant,
 };

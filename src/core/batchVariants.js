@@ -1,6 +1,9 @@
 'use strict';
 const {
   detectInputFormat,
+  hasTranscriptVersion,
+  stripTranscriptVersion,
+  isTranscriptFallbackError,
   formatCoordinateVariant,
   recodedVariants,
   errorMessage,
@@ -34,7 +37,7 @@ async function annotateResolved(entries, params, dependencies) {
     input: entry.formattedVariant,
     variantKey: entry.standardKey,
     vcfString: entry.vcfString,
-    vcfInfo: entry.vcfInfo,
+    ...(entry.vcfInfo ? { vcfInfo: entry.vcfInfo } : {}),
     ...(entry.recoderData ? { recoderData: entry.recoderData, allele: entry.allele } : {}),
   }));
 }
@@ -99,6 +102,8 @@ async function processBatchVariants(variants, params, dependencies) {
         recoderByInput.set(ids[index], entry)
       );
     }
+    /** @type {{variant: string, index: number, fallbackVariant: string, originalError: unknown}[]} */
+    const fallbackQueue = [];
     for (const { variant, index } of hgvs) {
       const result = recoderByInput.get(variant);
       try {
@@ -112,12 +117,77 @@ async function processBatchVariants(variants, params, dependencies) {
           });
         }
       } catch (error) {
-        failed(index, 'HGVS', error);
+        if (hasTranscriptVersion(variant) && isTranscriptFallbackError(error)) {
+          fallbackQueue.push({
+            variant,
+            index,
+            fallbackVariant: stripTranscriptVersion(variant),
+            originalError: error,
+          });
+        } else {
+          failed(index, 'HGVS', error);
+        }
+      }
+    }
+    if (fallbackQueue.length) {
+      const uniqueFallbacks = [...new Set(fallbackQueue.map((entry) => entry.fallbackVariant))];
+      /** @type {Map<string, import('../dataTypes').Annotation>} */
+      const fallbackByInput = new Map();
+      /** @type {unknown} */
+      let fallbackPostError = null;
+      try {
+        const responses = await dependencies.variantRecoderPost(
+          uniqueFallbacks,
+          params.recoderOptions,
+          params.cache,
+          params.proxyConfig,
+          params.requestOptions
+        );
+        alignResponses(responses, uniqueFallbacks, true).forEach((entry, index) =>
+          fallbackByInput.set(uniqueFallbacks[index], entry)
+        );
+      } catch (error) {
+        fallbackPostError = error;
+      }
+      for (const { variant, index, fallbackVariant, originalError } of fallbackQueue) {
+        if (fallbackPostError) {
+          failed(
+            index,
+            'HGVS',
+            new Error(
+              `Variant Recoder failed for both original variant "${variant}" and fallback variant "${fallbackVariant}". Original error: ${errorMessage(originalError)}. Fallback error: ${errorMessage(fallbackPostError)}`
+            )
+          );
+          continue;
+        }
+        const fallbackResult = fallbackByInput.get(fallbackVariant);
+        try {
+          for (const coordinate of recodedVariants(fallbackResult, fallbackVariant)) {
+            pending.push({
+              ...coordinate,
+              originalInput: variant,
+              index,
+              inputFormat: 'HGVS',
+              recoderData: fallbackResult,
+            });
+          }
+        } catch (fallbackError) {
+          failed(
+            index,
+            'HGVS',
+            new Error(
+              `Variant Recoder failed for both original variant "${variant}" and fallback variant "${fallbackVariant}". Original error: ${errorMessage(originalError)}. Fallback error: ${errorMessage(fallbackError)}`
+            )
+          );
+        }
       }
     }
   }
-  for (const inputFormat of ['VCF', 'CNV', 'HGVS']) {
-    const group = pending.filter((entry) => entry.inputFormat === inputFormat);
+  // VEP detects wire format from the first line: merge 8-column VCF & recoded HGVS into one POST,
+  // while keeping 5-column Ensembl region CNV lines in their own POST.
+  const vcfWire = pending.filter((entry) => entry.inputFormat !== 'CNV');
+  const cnvWire = pending.filter((entry) => entry.inputFormat === 'CNV');
+  for (const group of [vcfWire, cnvWire]) {
     if (!group.length) continue;
     const annotations = await annotateResolved(group, params, dependencies);
     group.forEach((entry, index) => outcomes[entry.index].push(annotations[index]));

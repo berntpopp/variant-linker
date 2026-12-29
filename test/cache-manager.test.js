@@ -98,6 +98,19 @@ describe('CacheManager', () => {
       expect(await cacheManager.get('key1')).to.be.null;
       expect(await cacheManager.get('key2')).to.be.null;
     });
+
+    it('should enforce memory byte budget (maxBytes) in L1 cache', async () => {
+      const bounded = new CacheManager({
+        memory: { maxSize: 100, maxBytes: 1024, ttl: 10000 },
+        persistent: { enabled: false },
+      });
+      await bounded.set('k1', 'x'.repeat(200));
+      await bounded.set('k2', 'y'.repeat(200));
+      await bounded.set('k3', 'z'.repeat(200));
+      expect(bounded.memoryCache.size).to.be.lessThan(3);
+      expect(bounded.memoryCache.calculatedSize).to.be.at.most(1024);
+      expect(await bounded.get('k3')).to.equal('z'.repeat(200));
+    });
   });
 
   describe('Two-tier cache (memory + persistent)', () => {

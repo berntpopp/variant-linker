@@ -86,10 +86,16 @@ function createOriginScheduler(options = {}) {
       const remaining = numericHeader(headers['x-ratelimit-remaining']);
       const reset = numericHeader(headers['x-ratelimit-reset']);
       if (remaining !== null && reset !== null) {
-        if (state.resetAt <= now) state.remaining = Infinity;
-        // Older in-flight responses cannot replenish a stricter known quota.
-        state.remaining = Math.min(state.remaining, remaining);
-        state.resetAt = Math.max(state.resetAt, now + reset * 1000);
+        const nextResetAt = now + reset * 1000;
+        // Adopt a new rate-limit window wholesale; only clamp within the same window.
+        if (state.resetAt <= now || nextResetAt > state.resetAt + 1000) {
+          state.remaining = remaining;
+          state.resetAt = nextResetAt;
+        } else {
+          // Older in-flight responses cannot replenish a stricter known quota.
+          state.remaining = Math.min(state.remaining, remaining);
+          state.resetAt = Math.max(state.resetAt, nextResetAt);
+        }
       }
     },
   };

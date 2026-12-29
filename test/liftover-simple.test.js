@@ -7,7 +7,6 @@ const {
   liftOverCoordinates,
   parseVcfVariant,
   constructRegionString,
-  constructLiftedVariant,
 } = require('../src/assemblyConverter');
 
 describe('Liftover Simple Tests', () => {
@@ -93,16 +92,6 @@ describe('Liftover Simple Tests', () => {
       const variant = { chr: '17', pos: 7578406, ref: 'C', alt: 'A' };
       const result = constructRegionString(variant);
       expect(result).to.equal('17:7578406-7578406');
-    });
-
-    it('should construct lifted variants', () => {
-      const originalVariant = { chr: '17', pos: 7578406, ref: 'C', alt: 'A' };
-      const mapping = {
-        mapped: { seq_region_name: '17', start: 7675088, end: 7675088 },
-      };
-
-      const result = constructLiftedVariant(originalVariant, mapping);
-      expect(result).to.equal('17-7675088-C-A');
     });
   });
 });
