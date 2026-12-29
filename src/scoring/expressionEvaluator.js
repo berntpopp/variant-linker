@@ -3,8 +3,8 @@ const { parseExpression, propertyName } = require('./expressionParser');
 const { spend, keyOf, read, array, primitive, binary } = require('./expressionValues');
 const { limits } = require('./limits');
 /** @typedef {import('acorn').AnyNode} Node */
-/** @typedef {Map<string,unknown>} Scope */
-/** @typedef {{node:import('acorn').ArrowFunctionExpression,scope:Scope}} Closure */
+/** @typedef {Record<string,unknown>} Scope */
+/** @typedef {{node:import('acorn').ArrowFunctionExpression,scope:Scope,size:number}} Closure */
 /** @type {Map<string, import('acorn').Program|Error>} */
 const cache = new Map();
 /** @type {Record<string,(...args:number[])=>number>} */
@@ -64,10 +64,10 @@ function evaluateCompiled(program, variables, names = Object.keys(variables)) {
   const budget = { remaining: limits.maxOperations, depth: 0 };
   spend(budget, names.length);
   /** @type {Scope} */
-  const scope = new Map();
+  const scope = Object.create(null);
   for (let i = 0; i < names.length; i++) {
     const name = names[i];
-    scope.set(name, read(variables, name));
+    scope[name] = read(variables, name);
   }
   /** @type {WeakMap<object,Closure>|null} */
   let closures = null;
@@ -82,11 +82,13 @@ function evaluateCompiled(program, variables, names = Object.keys(variables)) {
     const closure =
       closures && callback && typeof callback === 'object' ? closures.get(callback) : undefined;
     if (!closure) throw new Error('Scoring callback must be an expression arrow');
-    spend(budget, closure.scope.size);
-    const local = new Map(closure.scope);
-    closure.node.params.forEach((parameter, index) => {
-      if (parameter.type === 'Identifier') local.set(parameter.name, args[index]);
-    });
+    spend(budget, closure.size);
+    /** @type {Scope} */
+    const local = Object.assign(Object.create(null), closure.scope);
+    for (let index = 0; index < closure.node.params.length; index++) {
+      const parameter = closure.node.params[index];
+      if (parameter.type === 'Identifier') local[parameter.name] = args[index];
+    }
     return evaluate(closure.node.body, local);
   }
 
@@ -226,11 +228,11 @@ function evaluateCompiled(program, variables, names = Object.keys(variables)) {
         case 'VariableDeclaration':
           for (const declaration of node.declarations) {
             if (declaration.id.type === 'Identifier' && declaration.init)
-              local.set(declaration.id.name, evaluate(declaration.init, local));
+              local[declaration.id.name] = evaluate(declaration.init, local);
           }
           return undefined;
         case 'Identifier':
-          if (local.has(node.name)) return local.get(node.name);
+          if (node.name in local) return local[node.name];
           if (node.name === 'undefined') return undefined;
           if (node.name === 'NaN') return NaN;
           if (node.name === 'Infinity') return Infinity;
@@ -289,10 +291,13 @@ function evaluateCompiled(program, variables, names = Object.keys(variables)) {
             local
           );
         case 'ArrowFunctionExpression': {
-          spend(budget, local.size);
+          const size = Object.keys(local).length;
+          spend(budget, size);
           closures ||= new WeakMap();
           const token = Object.create(null);
-          closures.set(token, { node, scope: new Map(local) });
+          /** @type {Scope} */
+          const captured = Object.assign(Object.create(null), local);
+          closures.set(token, { node, scope: captured, size });
           return token;
         }
         case 'CallExpression':

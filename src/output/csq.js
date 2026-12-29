@@ -1,6 +1,11 @@
 'use strict';
 const debug = require('debug')('variant-linker:csq');
 
+// Strict RFC-3986 unreserved (+ '*') fast-path: every matching character is
+// guaranteed unchanged by encodeURIComponent; characters like =, ;, ,, |, %,
+// and spaces always miss and fall through to encodeURIComponent.
+const SAFE_CSQ_TOKEN = /^[A-Za-z0-9._~*-]+$/;
+
 /**
  * Maps VCF CSQ field names (VEP style) to extractors over (annotation, alt, consequence).
  * Values come only from the transcript being formatted; a missing value stays empty, as in VEP.
@@ -90,7 +95,7 @@ function formatVcfCsqString(annotation, csqFormatFields, altAllele) {
         values[i] = '';
       } else {
         const text = String(value);
-        values[i] = text ? encodeURIComponent(text) : '';
+        values[i] = text ? (SAFE_CSQ_TOKEN.test(text) ? text : encodeURIComponent(text)) : '';
       }
     }
     csqStrings[c] = values.join('|');
