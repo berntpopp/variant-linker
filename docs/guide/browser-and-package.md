@@ -55,8 +55,8 @@ const result = await VariantLinker.analyzeVariant({
 
 The npm entry is CommonJS, not a native browser ESM module. A browser bundler must
 handle CommonJS and exclude Node-only modules. The repository's webpack setup
-uses `fs`, `crypto`, `os` and `readline` fallbacks set to `false`, and
-`path-browserify` for `path`. Reuse that configuration when building from source,
+uses `fs`, `path`, `crypto`, `os` and `readline` fallbacks set to `false`. Reuse
+that configuration when building from source,
 or use the ready-made UMD bundle to avoid application bundler differences.
 
 Copy `node_modules/variant-linker/dist/variant-linker.bundle.js` to your site's

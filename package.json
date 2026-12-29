@@ -11,7 +11,6 @@
     "test:ci": "npm run test:coverage",
     "start": "node ./src/main.js",
     "build": "webpack --mode production",
-    "serve": "webpack serve --mode development --open",
     "lint": "eslint . --max-warnings 0 --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
     "lint:fix": "eslint . --max-warnings 0 --fix --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
     "benchmark": "node scripts/benchmark.js",
@@ -70,8 +69,6 @@
     "debug": "^4.3.4",
     "lru-cache": "^11.1.0",
     "node-interval-tree": "^2.1.2",
-    "path-browserify": "^1.0.1",
-    "semver": "^7.8.6",
     "yargs": "^18.1.0"
   },
   "devDependencies": {
@@ -83,11 +80,9 @@
     "@semantic-release/release-notes-generator": "^15.0.1",
     "@types/debug": "^4.1.13",
     "@types/node": "^26.5.0",
-    "@types/semver": "^7.8.0",
     "@types/yargs": "^17.0.35",
     "c8": "^12.0.0",
     "chai": "^6.3.0",
-    "chai-as-promised": "^8.0.2",
     "conventional-changelog-conventionalcommits": "^10.4.3",
     "eslint": "^10.10.0",
     "eslint-config-prettier": "^10.1.2",
@@ -101,24 +96,19 @@
     "table": "^6.9.0",
     "typescript": "~5.9.3",
     "webpack": "^5.110.3",
-    "webpack-cli": "^7.2.3",
-    "webpack-dev-server": "^5.2.6"
+    "webpack-cli": "^7.2.3"
   },
   "browser": {
     "fs": false,
-    "path": "path-browserify",
+    "path": false,
     "crypto": false,
     "readline": false,
     "os": false
   },
   "overrides": {
     "qs": "^6.16.0",
-    "sockjs": {
-      "uuid": "^11.1.1"
-    },
     "glob": "^14.0.6",
     "minimatch": "^11.0.8",
-    "tar": "^8.0.2",
-    "websocket-driver": "^0.8.3"
+    "tar": "^8.0.2"
   }
 }
