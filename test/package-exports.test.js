@@ -214,12 +214,13 @@ describe('Package exports, ESM named imports, browser cache stub, and lazy CLI',
           files: [consumerFile],
         })
       );
-      const tscBin = path.join(root, 'node_modules', '.bin', 'tsc');
-      const res = spawnSync(tscBin, ['-p', tsconfigFile], {
+      const tscBin = require.resolve('typescript/bin/tsc');
+      const res = spawnSync(process.execPath, [tscBin, '-p', tsconfigFile], {
         cwd: root,
         encoding: 'utf8',
         timeout: 20000,
       });
+      if (res.error) throw res.error;
       assert.equal(res.status, 0, `strict tsc check failed:\n${res.stdout}\n${res.stderr}`);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
