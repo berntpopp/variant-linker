@@ -125,6 +125,7 @@ export interface AnalysisParams extends FeatureParams {
   spreadsheetSafe?: boolean;
   compactJson?: boolean;
   clinicalColumns?: boolean;
+  includeClinicalColumns?: boolean;
   jsonPieces?: boolean;
 }
 export interface ProcessingResult {

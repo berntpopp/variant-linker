@@ -11,7 +11,7 @@
       "sequencePost": "/sequence/region/human"
     },
     "maxPostSize": 200,
-    "recoderPostChunkSize": 50,
+    "recoderPostChunkSize": 15,
     "vepPostChunkSize": 200,
     "sequencePostChunkSize": 50
   },

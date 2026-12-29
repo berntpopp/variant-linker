@@ -257,6 +257,7 @@ export const cache: {
   getComprehensiveCacheStats(): Promise<Record<string, unknown>>;
   hasCacheAsync(key: string): Promise<boolean>;
   getCacheManager(): unknown;
+  createRunCacheManager(cacheDir: string): unknown;
 };
 
 export const configHelper: {

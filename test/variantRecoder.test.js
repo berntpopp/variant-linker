@@ -30,13 +30,44 @@ describe('variantRecoder', () => {
     nock.cleanAll();
   });
 
-  it('should fetch recoded variant information', async () => {
+  it('should fetch recoded variant information with default fields=vcf_string', async () => {
+    nock.cleanAll();
+    const scope = nock(apiBaseUrl)
+      .get(`${apiConfig.ensembl.endpoints.variantRecoder}/${variant}`)
+      .query({ vcf_string: '1', fields: 'vcf_string' })
+      .reply(200, responseMock);
+
     const options = { vcf_string: '1' };
     const result = await variantRecoder(variant, options);
 
+    expect(scope.isDone()).to.equal(true);
     expect(result).to.be.an('array');
     expect(result[0]).to.have.property('id', 'rs123');
     expect(result[0]).to.have.property('vcf_string').that.includes('1-1000-A-T');
+  });
+
+  it('should allow overriding or clearing default fields parameter', async () => {
+    nock.cleanAll();
+    const customScope = nock(apiBaseUrl)
+      .get(`${apiConfig.ensembl.endpoints.variantRecoder}/${variant}`)
+      .query({ vcf_string: '1', fields: 'vcf_string,hgvsc' })
+      .reply(200, responseMock);
+    await variantRecoder(variant, { fields: 'vcf_string,hgvsc' });
+    expect(customScope.isDone()).to.equal(true);
+
+    const emptyScope = nock(apiBaseUrl)
+      .get(`${apiConfig.ensembl.endpoints.variantRecoder}/${variant}`)
+      .query((query) => query.vcf_string === '1' && !Object.hasOwn(query, 'fields'))
+      .reply(200, responseMock);
+    await variantRecoder(variant, { fields: '' });
+    expect(emptyScope.isDone()).to.equal(true);
+
+    const nullScope = nock(apiBaseUrl)
+      .get(`${apiConfig.ensembl.endpoints.variantRecoder}/${variant}`)
+      .query((query) => query.vcf_string === '1' && !Object.hasOwn(query, 'fields'))
+      .reply(200, responseMock);
+    await variantRecoder(variant, { fields: null });
+    expect(nullScope.isDone()).to.equal(true);
   });
 
   it('should propagate API errors when retries are disabled', async () => {

@@ -16,9 +16,12 @@ async function variantRecoder(
   proxyConfig = null,
   requestOptions = {}
 ) {
+  /** @type {import('./apiHelper').QueryOptions} */
+  const query = { vcf_string: '1', fields: 'vcf_string', ...options };
+  if (query.fields === null || query.fields === '') delete query.fields;
   const response = await fetchApi(
     `${apiConfig.ensembl.endpoints.variantRecoder}/${encodeURIComponent(variant)}`,
-    { vcf_string: '1', ...options },
+    query,
     cacheEnabled,
     'GET',
     null,

@@ -66,11 +66,11 @@ describe('variantRecoderPost', () => {
 
   // afterEach cleanup is now handled in the beforeEach/afterEach hooks above
 
-  it('should fetch recoded information for multiple variants', async () => {
+  it('should fetch recoded information for multiple variants with default fields=vcf_string', async () => {
     // Setup nock for this specific test
-    nock(apiBaseUrl)
+    const scope = nock(apiBaseUrl)
       .post(`${apiConfig.ensembl.endpoints.variantRecoderBase}/homo_sapiens`)
-      .query(true)
+      .query({ vcf_string: '1', fields: 'vcf_string' })
       .reply(function (uri, requestBody) {
         // Verify the request body contains the expected variants
         expect(requestBody).to.have.property('ids').that.is.an('array');
@@ -81,6 +81,7 @@ describe('variantRecoderPost', () => {
     const options = { vcf_string: '1' };
     const result = await variantRecoderPost(variants, options);
 
+    expect(scope.isDone()).to.equal(true);
     expect(result).to.be.an('array').with.lengthOf(3);
 
     // Check first variant result
@@ -144,13 +145,36 @@ describe('variantRecoderPost', () => {
     // Since we've verified in our logs that the chunking is working (but timing out in tests),
     // we'll simplify this test to just check the basic chunking logic without actually running it
 
-    // Check the chunk size default is reasonable
-    expect(apiConfig.ensembl.recoderPostChunkSize).to.be.a('number');
-    expect(apiConfig.ensembl.recoderPostChunkSize).to.be.at.least(1);
+    // Check the chunk size default is 15 to avoid Ensembl serial-worker timeouts
+    expect(apiConfig.ensembl.recoderPostChunkSize).to.equal(15);
+    expect(apiConfig.ensembl.vepPostChunkSize).to.equal(200);
 
     // The function code has been examined and verified to implement chunking correctly,
     // but the tests are timing out due to complex asynchronous behavior.
     // In a production environment, we would use more robust testing tools for this case.
+  });
+
+  it('should allow overriding or clearing default fields in POST queries', async () => {
+    const customScope = nock(apiBaseUrl)
+      .post(`${apiConfig.ensembl.endpoints.variantRecoderBase}/homo_sapiens`)
+      .query({ vcf_string: '1', fields: 'vcf_string,hgvsg' })
+      .reply(200, responseMock);
+    await variantRecoderPost(variants, { fields: 'vcf_string,hgvsg' });
+    expect(customScope.isDone()).to.equal(true);
+
+    const emptyScope = nock(apiBaseUrl)
+      .post(`${apiConfig.ensembl.endpoints.variantRecoderBase}/homo_sapiens`)
+      .query((query) => query.vcf_string === '1' && !Object.hasOwn(query, 'fields'))
+      .reply(200, responseMock);
+    await variantRecoderPost(variants, { fields: '' });
+    expect(emptyScope.isDone()).to.equal(true);
+
+    const nullScope = nock(apiBaseUrl)
+      .post(`${apiConfig.ensembl.endpoints.variantRecoderBase}/homo_sapiens`)
+      .query((query) => query.vcf_string === '1' && !Object.hasOwn(query, 'fields'))
+      .reply(200, responseMock);
+    await variantRecoderPost(variants, { fields: null });
+    expect(nullScope.isDone()).to.equal(true);
   });
 
   it('should handle exact chunk size boundary', async function () {

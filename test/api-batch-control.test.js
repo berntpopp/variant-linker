@@ -291,7 +291,7 @@ describe('Opt-in POST worker integration', () => {
   });
   for (const [name, key, expectedSize] of [
     ['vepRegionsAnnotation', 'variants', 200],
-    ['variantRecoderPost', 'ids', 50],
+    ['variantRecoderPost', 'ids', 15],
   ]) {
     it(`${name} executes two bounded batches concurrently and preserves output order`, async () => {
       const clock = sinon.useFakeTimers();

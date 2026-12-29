@@ -24,7 +24,8 @@ async function variantRecoderPost(
   if (!Array.isArray(variants) || variants.length === 0)
     throw new Error('Variants must be provided as a non-empty array');
   /** @type {import('./apiHelper').QueryOptions} */
-  const query = { vcf_string: '1', ...options };
+  const query = { vcf_string: '1', fields: 'vcf_string', ...options };
+  if (query.fields === null || query.fields === '') delete query.fields;
   const species = String(query.species || 'homo_sapiens');
   if (!/^[a-z0-9_]+$/i.test(species))
     throw new Error(
