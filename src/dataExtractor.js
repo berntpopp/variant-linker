@@ -10,7 +10,7 @@ const debug = require('debug')('variant-linker:data-extractor');
 const { getDefaultColumnConfig } = require('./output/columns');
 const { formatVcfCsqString } = require('./output/csq');
 const {
-  createAnnotationTabularFormatter,
+  createAnnotationTabularFormatters,
   formatToTabular,
   serializeCellWithMode,
 } = require('./output/tabular');
@@ -80,6 +80,8 @@ const KNOWN_CSQ_FIELD_IDS = new Map([
   ['polyphen_prediction', 15],
   ['bp_overlap', 16],
   ['percentage_overlap', 17],
+  ['exon', 18],
+  ['variant_allele', 19],
 ]);
 
 const KIND_EMPTY = 0;
@@ -137,6 +139,10 @@ function readSimpleField(source, fieldId, key) {
       return source.bp_overlap;
     case 17:
       return source.percentage_overlap;
+    case 18:
+      return source.exon;
+    case 19:
+      return source.variant_allele;
     default:
       return source[key];
   }
@@ -328,6 +334,7 @@ function compileColumn(
       serDefault,
       serInvalid,
       isCadd: path === 'cadd_phred',
+      usesParentFallback: path === 'variant_allele' && Boolean(formatter),
     };
   }
 
@@ -462,7 +469,12 @@ function flattenAnnotationData(annotationData, columnConfig = getDefaultColumnCo
       );
       for (let i = 0; i < csqLen; i++) {
         const col = consequenceColumns[i];
-        rowData[col.header] = col.isCadd && hasTopCadd ? annotation.cadd_phred : col.defaultValue;
+        rowData[col.header] =
+          col.isCadd && hasTopCadd
+            ? annotation.cadd_phred
+            : col.usesParentFallback && col.formatter
+              ? col.formatter(col.defaultValue, undefined, annotation)
+              : col.defaultValue;
       }
       flatRows[rowIdx++] = rowData;
     }
@@ -531,19 +543,22 @@ function buildTabularPlan(columnConfig, mode, delimiter, spreadsheetSafe) {
   return { slotCount, topGroups, csqSimple, csqFormatted, csqOther, csqAll, slot0Csq };
 }
 
-const formatAnnotationsToTabular = createAnnotationTabularFormatter({
-  KIND_SIMPLE,
-  KIND_SIMPLE_FMT,
-  buildTabularPlan,
-  extractCompiled,
-  readSimpleField,
-  countFlattenedRows,
-});
+const { formatAnnotationsToTabular, formatAnnotationsToTabularPieces } =
+  createAnnotationTabularFormatters({
+    KIND_SIMPLE,
+    KIND_SIMPLE_FMT,
+    buildTabularPlan,
+    extractCompiled,
+    readSimpleField,
+    countFlattenedRows,
+  });
 
 module.exports = {
+  countFlattenedRows,
   extractField,
   flattenAnnotationData,
   formatAnnotationsToTabular,
+  formatAnnotationsToTabularPieces,
   formatToTabular,
   formatVcfCsqString,
   getDefaultColumnConfig,

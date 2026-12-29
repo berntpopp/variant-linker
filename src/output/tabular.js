@@ -7,7 +7,7 @@ const { getDefaultColumnConfig } = require('./columns');
  * @typedef {{
  *   kind: number, slotIndex: number, header: string, key: string, fieldId: number,
  *   parts: string[] | null, defaultValue: unknown, formatter: ColumnFormatter | null,
- *   serDefault: string, serInvalid: string, isCadd: boolean
+ *   serDefault: string, serInvalid: string, isCadd: boolean, usesParentFallback?: boolean
  * }} CompiledColumn
  * @typedef {{slotIndex: number, cols: CompiledColumn[], partsBuf: string[] | null}} TopColumnGroup
  * @typedef {{
@@ -271,11 +271,11 @@ function formatToTabular(
 }
 
 /**
- * Create the direct annotation-to-tabular formatter wired to the compiled field extractor.
+ * Create the direct annotation-to-tabular formatters wired to the compiled field extractor.
  * Keeps tabular layout, batch joining, and cell escaping owned by `src/output/tabular.js`.
  * @param {AnnotationExtractorBridge} extractor
  */
-function createAnnotationTabularFormatter(extractor) {
+function createAnnotationTabularFormatters(extractor) {
   const {
     KIND_SIMPLE,
     KIND_SIMPLE_FMT,
@@ -285,158 +285,145 @@ function createAnnotationTabularFormatter(extractor) {
     countFlattenedRows,
   } = extractor;
 
-  /**
-   * @param {unknown} consequence
-   * @param {CompiledColumn} col
-   * @param {import('../dataTypes').Annotation} annotation
-   * @param {number} mode
-   * @param {string} delimiter
-   * @param {boolean} spreadsheetSafe
-   * @returns {string}
-   */
-  function serializeConsequenceCol(consequence, col, annotation, mode, delimiter, spreadsheetSafe) {
+  /** @typedef {{mode: number, delimiter: string, spreadsheetSafe: boolean}} SerCtx */
+
+  /** @param {unknown} consequence @param {CompiledColumn} col @param {import('../dataTypes').Annotation} annotation @param {SerCtx} ctx @returns {string} */
+  function serializeConsequenceCol(consequence, col, annotation, ctx) {
     if (!consequence || typeof consequence !== 'object') return col.serInvalid;
     const source = /** @type {Record<string,unknown>} */ (consequence);
     if (col.kind === KIND_SIMPLE) {
       const raw = readSimpleField(source, col.fieldId, col.key);
       return raw === undefined || raw === null
         ? col.serDefault
-        : serializeCellWithMode(raw, mode, delimiter, spreadsheetSafe);
+        : serializeCellWithMode(raw, ctx.mode, ctx.delimiter, ctx.spreadsheetSafe);
     }
     if (col.kind === KIND_SIMPLE_FMT) {
       const raw = readSimpleField(source, col.fieldId, col.key);
       const fn = /** @type {ColumnFormatter} */ (col.formatter);
       return serializeCellWithMode(
         fn(raw === undefined || raw === null ? col.defaultValue : raw, source, annotation),
-        mode,
-        delimiter,
-        spreadsheetSafe
+        ctx.mode,
+        ctx.delimiter,
+        ctx.spreadsheetSafe
       );
     }
     return serializeCellWithMode(
       extractCompiled(source, col, annotation),
-      mode,
-      delimiter,
-      spreadsheetSafe
+      ctx.mode,
+      ctx.delimiter,
+      ctx.spreadsheetSafe
     );
   }
 
-  /**
-   * @param {import('../dataTypes').Annotation} annotation
-   * @param {TopColumnGroup} group
-   * @param {number} mode
-   * @param {string} delimiter
-   * @param {boolean} spreadsheetSafe
-   * @returns {string}
-   */
-  function serializeTopGroup(annotation, group, mode, delimiter, spreadsheetSafe) {
+  /** @param {import('../dataTypes').Annotation} annotation @param {TopColumnGroup} group @param {SerCtx} ctx @returns {string} */
+  function serializeTopGroup(annotation, group, ctx) {
     const gCols = group.cols;
     if (gCols.length === 1) {
       return serializeCellWithMode(
         extractCompiled(annotation, gCols[0]),
-        mode,
-        delimiter,
-        spreadsheetSafe
+        ctx.mode,
+        ctx.delimiter,
+        ctx.spreadsheetSafe
       );
     }
     const parts = /** @type {string[]} */ (group.partsBuf);
     for (let j = 0; j < gCols.length; j++) {
       parts[j] = serializeCellWithMode(
         extractCompiled(annotation, gCols[j]),
-        mode,
-        delimiter,
-        spreadsheetSafe
+        ctx.mode,
+        ctx.delimiter,
+        ctx.spreadsheetSafe
       );
     }
-    return parts.join(delimiter);
+    return parts.join(ctx.delimiter);
   }
 
-  /**
-   * Formats annotations directly to CSV/TSV lines without materializing intermediate row objects,
-   * pre-compiling column paths and pre-joining contiguous annotation-level runs once per variant.
-   *
-   * @param {import('../dataTypes').Annotation[]} annotationData
-   * @param {import('../analysisTypes').Column[]} columnConfig
-   * @param {string} delimiter
-   * @param {TabularOptions} [options]
-   * @returns {{header: string, data: string, rowCount: number}}
-   */
-  return function formatAnnotationsToTabular(
-    annotationData,
-    columnConfig = getDefaultColumnConfig(),
-    delimiter = ',',
-    options = {}
-  ) {
-    const spreadsheetSafe = Boolean(options && options.spreadsheetSafe);
-    const mode = getSerializeMode(delimiter, options);
-    const colCount = columnConfig.length;
-    const headerCells = new Array(colCount);
-    for (let i = 0; i < colCount; i++) {
-      headerCells[i] = serializeCellWithMode(
-        columnConfig[i].header,
-        mode,
-        delimiter,
-        spreadsheetSafe
+  /** @param {CompiledColumn} col @param {import('../dataTypes').Annotation} ann @param {boolean} hasTopCadd @param {string} topCaddSer @param {SerCtx} ctx @returns {string} */
+  function serializeFallbackCol(col, ann, hasTopCadd, topCaddSer, ctx) {
+    if (col.isCadd && hasTopCadd) return topCaddSer;
+    if (col.usesParentFallback && col.formatter) {
+      return serializeCellWithMode(
+        col.formatter(col.defaultValue, undefined, ann),
+        ctx.mode,
+        ctx.delimiter,
+        ctx.spreadsheetSafe
       );
     }
-    const header = headerCells.join(delimiter);
+    return col.serDefault;
+  }
 
-    if (!Array.isArray(annotationData) || annotationData.length === 0) {
-      return { header, data: '', rowCount: 0 };
+  /** @param {import('../analysisTypes').Column[]} columnConfig @param {SerCtx} ctx @returns {string} */
+  function buildHeader(columnConfig, ctx) {
+    const cells = new Array(columnConfig.length);
+    for (let i = 0; i < columnConfig.length; i++) {
+      cells[i] = serializeCellWithMode(
+        columnConfig[i].header,
+        ctx.mode,
+        ctx.delimiter,
+        ctx.spreadsheetSafe
+      );
     }
-    if (colCount === 0) {
-      const rowCount = countFlattenedRows(annotationData);
-      return { header, data: rowCount > 1 ? '\n'.repeat(rowCount - 1) : '', rowCount };
-    }
+    return cells.join(ctx.delimiter);
+  }
 
-    const { slotCount, topGroups, csqSimple, csqFormatted, csqOther, csqAll, slot0Csq } =
-      buildTabularPlan(columnConfig, mode, delimiter, spreadsheetSafe);
+  /** @param {import('../dataTypes').Annotation[]} annotationData @param {TabularPlan} plan @param {SerCtx} ctx @param {{rowCount: number}} counter @returns {Generator<string>} */
+  function* iterateTabularDataBatches(annotationData, plan, ctx, counter) {
+    const { slotCount, topGroups, csqSimple, csqFormatted, csqOther, csqAll, slot0Csq } = plan;
+    const { mode, delimiter, spreadsheetSafe } = ctx;
 
     if (slotCount === 1) {
-      const dataLines = [];
+      /** @type {string[]} */
+      const batch = [];
       for (let a = 0; a < annotationData.length; a++) {
         const ann = annotationData[a];
         const consequences =
           ann && typeof ann === 'object' ? ann.transcript_consequences : undefined;
         if (topGroups.length === 1) {
-          const line = serializeTopGroup(ann, topGroups[0], mode, delimiter, spreadsheetSafe);
+          const line = serializeTopGroup(ann, topGroups[0], ctx);
           const n =
             Array.isArray(consequences) && consequences.length > 0 ? consequences.length : 1;
-          for (let r = 0; r < n; r++) dataLines.push(line);
+          for (let r = 0; r < n; r++) {
+            batch.push(line);
+            counter.rowCount++;
+            if (batch.length === BATCH_ROWS) {
+              yield batch.join('\n');
+              batch.length = 0;
+            }
+          }
         } else {
           const onlyCsq = /** @type {CompiledColumn} */ (slot0Csq);
           if (Array.isArray(consequences) && consequences.length > 0) {
             for (let c = 0; c < consequences.length; c++) {
-              dataLines.push(
-                serializeConsequenceCol(
-                  consequences[c],
-                  onlyCsq,
-                  ann,
-                  mode,
-                  delimiter,
-                  spreadsheetSafe
-                )
-              );
+              batch.push(serializeConsequenceCol(consequences[c], onlyCsq, ann, ctx));
+              counter.rowCount++;
+              if (batch.length === BATCH_ROWS) {
+                yield batch.join('\n');
+                batch.length = 0;
+              }
             }
           } else {
-            dataLines.push(
-              onlyCsq.isCadd && ann && typeof ann === 'object' && ann.cadd_phred !== undefined
-                ? serializeCellWithMode(ann.cadd_phred, mode, delimiter, spreadsheetSafe)
-                : onlyCsq.serDefault
+            const hasTopCadd = Boolean(
+              ann && typeof ann === 'object' && ann.cadd_phred !== undefined
             );
+            const topCaddSer = hasTopCadd
+              ? serializeCellWithMode(ann.cadd_phred, mode, delimiter, spreadsheetSafe)
+              : '';
+            batch.push(serializeFallbackCol(onlyCsq, ann, hasTopCadd, topCaddSer, ctx));
+            counter.rowCount++;
+            if (batch.length === BATCH_ROWS) {
+              yield batch.join('\n');
+              batch.length = 0;
+            }
           }
         }
       }
-      return { header, data: dataLines.join('\n'), rowCount: dataLines.length };
+      if (batch.length > 0) yield batch.join('\n');
+      return;
     }
 
     const stride = slotCount - 1;
     const batchCells = new Array(BATCH_ROWS * stride + 1);
     let batchRows = 0;
-    let totalRows = 0;
-    /** @type {string[]} */
-    const chunks = [];
-
     const topLen = topGroups.length;
     /** @type {string[]} */
     const topVals = new Array(topLen);
@@ -450,11 +437,8 @@ function createAnnotationTabularFormatter(extractor) {
 
     for (let a = 0; a < annotationData.length; a++) {
       const ann = annotationData[a];
-      for (let g = 0; g < topLen; g++) {
-        topVals[g] = serializeTopGroup(ann, topGroups[g], mode, delimiter, spreadsheetSafe);
-      }
+      for (let g = 0; g < topLen; g++) topVals[g] = serializeTopGroup(ann, topGroups[g], ctx);
       const top0Nl = slot0IsTop ? '\n' + topVals[0] : '';
-
       const consequences = ann && typeof ann === 'object' ? ann.transcript_consequences : undefined;
       if (Array.isArray(consequences) && consequences.length > 0) {
         for (let c = 0; c < consequences.length; c++) {
@@ -469,9 +453,7 @@ function createAnnotationTabularFormatter(extractor) {
               csq,
               /** @type {CompiledColumn} */ (slot0Csq),
               ann,
-              mode,
-              delimiter,
-              spreadsheetSafe
+              ctx
             );
             if (batchRows === 0) batchCells[0] = v0;
             else batchCells[base] += '\n' + v0;
@@ -513,11 +495,10 @@ function createAnnotationTabularFormatter(extractor) {
               batchCells[base + csqFallback[k].slotIndex] = csqFallback[k].serInvalid;
             }
           }
-
           batchRows++;
-          totalRows++;
+          counter.rowCount++;
           if (batchRows === BATCH_ROWS) {
-            chunks.push(batchCells.join(delimiter));
+            yield batchCells.join(delimiter);
             batchRows = 0;
           }
         }
@@ -532,22 +513,31 @@ function createAnnotationTabularFormatter(extractor) {
           else batchCells[base] += top0Nl;
           for (let g = 1; g < topLen; g++) batchCells[base + topSlotIdx[g]] = topVals[g];
         } else {
-          const s0Col = /** @type {CompiledColumn} */ (slot0Csq);
-          const v0 = s0Col.isCadd && hasTopCadd ? topCaddSer : s0Col.serDefault;
+          const v0 = serializeFallbackCol(
+            /** @type {CompiledColumn} */ (slot0Csq),
+            ann,
+            hasTopCadd,
+            topCaddSer,
+            ctx
+          );
           if (batchRows === 0) batchCells[0] = v0;
           else batchCells[base] += '\n' + v0;
           for (let g = 0; g < topLen; g++) batchCells[base + topSlotIdx[g]] = topVals[g];
         }
-
         for (let k = 0; k < fbLen; k++) {
           const col = csqFallback[k];
-          batchCells[base + col.slotIndex] = col.isCadd && hasTopCadd ? topCaddSer : col.serDefault;
+          batchCells[base + col.slotIndex] = serializeFallbackCol(
+            col,
+            ann,
+            hasTopCadd,
+            topCaddSer,
+            ctx
+          );
         }
-
         batchRows++;
-        totalRows++;
+        counter.rowCount++;
         if (batchRows === BATCH_ROWS) {
-          chunks.push(batchCells.join(delimiter));
+          yield batchCells.join(delimiter);
           batchRows = 0;
         }
       }
@@ -555,19 +545,93 @@ function createAnnotationTabularFormatter(extractor) {
 
     if (batchRows > 0) {
       batchCells.length = batchRows * stride + 1;
-      chunks.push(batchCells.join(delimiter));
+      yield batchCells.join(delimiter);
     }
+  }
 
+  /** @param {import('../dataTypes').Annotation[]} annotationData @param {import('../analysisTypes').Column[]} columnConfig @param {string} delimiter @param {TabularOptions} [options] @returns {{header: string, data: string, rowCount: number}} */
+  function formatAnnotationsToTabular(
+    annotationData,
+    columnConfig = getDefaultColumnConfig(),
+    delimiter = ',',
+    options = {}
+  ) {
+    const ctx = {
+      mode: getSerializeMode(delimiter, options),
+      delimiter,
+      spreadsheetSafe: Boolean(options && options.spreadsheetSafe),
+    };
+    const header = buildHeader(columnConfig, ctx);
+    if (!Array.isArray(annotationData) || annotationData.length === 0) {
+      return { header, data: '', rowCount: 0 };
+    }
+    if (columnConfig.length === 0) {
+      const rowCount = countFlattenedRows(annotationData);
+      return { header, data: rowCount > 1 ? '\n'.repeat(rowCount - 1) : '', rowCount };
+    }
+    const plan = buildTabularPlan(columnConfig, ctx.mode, delimiter, ctx.spreadsheetSafe);
+    const counter = { rowCount: 0 };
+    /** @type {string[]} */
+    const chunks = [];
+    for (const chunk of iterateTabularDataBatches(annotationData, plan, ctx, counter)) {
+      chunks.push(chunk);
+    }
     return {
       header,
-      data: chunks.length === 1 ? chunks[0] : chunks.join('\n'),
-      rowCount: totalRows,
+      data: chunks.length === 0 ? '' : chunks.length === 1 ? chunks[0] : chunks.join('\n'),
+      rowCount: counter.rowCount,
     };
-  };
+  }
+
+  /** @param {import('../dataTypes').Annotation[]} annotationData @param {import('../analysisTypes').Column[]} columnConfig @param {string} delimiter @param {TabularOptions} [options] @returns {Generator<string>} */
+  function* formatAnnotationsToTabularPieces(
+    annotationData,
+    columnConfig = getDefaultColumnConfig(),
+    delimiter = ',',
+    options = {}
+  ) {
+    const ctx = {
+      mode: getSerializeMode(delimiter, options),
+      delimiter,
+      spreadsheetSafe: Boolean(options && options.spreadsheetSafe),
+    };
+    const header = buildHeader(columnConfig, ctx);
+    if (header !== '') yield header;
+    if (!Array.isArray(annotationData) || annotationData.length === 0) return;
+    if (columnConfig.length === 0) {
+      const rowCount = countFlattenedRows(annotationData);
+      if (rowCount > 1) {
+        for (let rem = rowCount; rem > 0; rem -= BATCH_ROWS) {
+          yield '\n'.repeat(Math.min(rem, BATCH_ROWS));
+        }
+      }
+      return;
+    }
+    const plan = buildTabularPlan(columnConfig, ctx.mode, delimiter, ctx.spreadsheetSafe);
+    const counter = { rowCount: 0 };
+    let yieldedData = false;
+    for (const chunk of iterateTabularDataBatches(annotationData, plan, ctx, counter)) {
+      if (yieldedData || chunk !== '') {
+        yield '\n' + chunk;
+        yieldedData = true;
+      }
+    }
+  }
+
+  return { formatAnnotationsToTabular, formatAnnotationsToTabularPieces };
+}
+
+/**
+ * Legacy factory returning only `formatAnnotationsToTabular`.
+ * @param {AnnotationExtractorBridge} extractor
+ */
+function createAnnotationTabularFormatter(extractor) {
+  return createAnnotationTabularFormatters(extractor).formatAnnotationsToTabular;
 }
 
 module.exports = {
   createAnnotationTabularFormatter,
+  createAnnotationTabularFormatters,
   formatToTabular,
   getSerializeMode,
   serializeCell,

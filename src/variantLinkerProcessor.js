@@ -25,15 +25,8 @@ try {
   fs = null;
 }
 const debug = require('debug')('variant-linker:processor');
-const { vlCsqFormat } = require('./output/vcfFields');
-const {
-  formatAnnotationsToTabular,
-  getDefaultColumnConfig,
-  detectScoringFields,
-} = require('./dataExtractor');
-const { hasUserFeatureOverlaps } = require('./featureAnnotator');
 const { getValueByPath } = require('./utils/pathUtils');
-const { formatAnnotationsToVcf } = require('./vcfFormatter');
+const { formatTabularOutput, formatVcfOutput, jsonPieces } = require('./output/pieces');
 const { mapOutputToSchemaOrg, validateSchemaOrgOutput } = require('./schemaMapper');
 
 const STRUCTURAL_CONSEQUENCES = new Set(
@@ -315,49 +308,6 @@ function _pickConsequences(annotationData) {
 }
 
 /**
- * Yield compact or pretty JSON one annotation at a time, because V8 limits
- * a single string to about 512 MB.
- * @param {AnalysisResult} results
- * @param {boolean} [compact]
- * @returns {Generator<string>}
- */
-function* jsonPieces(results, compact = false) {
-  if (compact) {
-    const record = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (results));
-    let prefix = '{';
-    let hasProperty = false;
-    for (const key of Object.keys(record)) {
-      if (key === 'annotationData' && Array.isArray(results.annotationData)) {
-        yield `${prefix}${hasProperty ? ',' : ''}"annotationData":[`;
-        for (let i = 0; i < results.annotationData.length; i++) {
-          const serialized = JSON.stringify(results.annotationData[i]);
-          yield (i ? ',' : '') + (serialized === undefined ? 'null' : serialized);
-        }
-        prefix = ']';
-        hasProperty = true;
-        continue;
-      }
-      const serialized = JSON.stringify(record[key]);
-      if (serialized === undefined) continue;
-      prefix += `${hasProperty ? ',' : ''}${JSON.stringify(key)}:${serialized}`;
-      hasProperty = true;
-    }
-    yield prefix + '}';
-    return;
-  }
-  // Strings escape newlines, so this text can only match the top-level key.
-  const key = '\n  "annotationData": [';
-  const [head, tail] = JSON.stringify({ ...results, annotationData: [] }, null, 2).split(key);
-  yield head + key;
-  let separator = '\n    ';
-  for (const annotation of results.annotationData) {
-    yield separator + JSON.stringify(annotation, null, 2).replaceAll('\n', '\n    ');
-    separator = ',\n    ';
-  }
-  yield (results.annotationData.length ? '\n  ' : '') + tail;
-}
-
-/**
  * Applies `--pick-output` and filter criteria (function or JSON API criteria object) to an
  * AnalysisResult without mutating the caller's object or annotations.
  *
@@ -523,77 +473,12 @@ function filterAndFormatResults(results, filterParam, format, params = {}) {
           : JSON.stringify(filteredResults, null, 2);
       break;
     case 'CSV':
-    case 'TSV': {
-      const delimiter = format.toUpperCase() === 'CSV' ? ',' : '\t';
-
-      // Ensure we're working with clean filtered data before flattening
-      const annotationToUse = Array.isArray(filteredResults.annotationData)
-        ? filteredResults.annotationData
-        : [];
-
-      const includeInheritanceCols = Boolean(filteredResults.meta?.inheritanceCalculated);
-      const columnConfig =
-        params.columnConfig ||
-        getDefaultColumnConfig({
-          includeInheritance: includeInheritanceCols,
-          includeUserFeatures: hasUserFeatureOverlaps(annotationToUse),
-          includeCnv: hasCnvAnnotations(annotationToUse),
-          scoringFields: detectScoringFields(annotationToUse),
-          transcriptScoringFields: params.scoringConfig
-            ? [
-                ...new Set(
-                  (params.scoringConfig.formulas?.transcriptLevel || []).flatMap((formula) =>
-                    Object.keys(formula)
-                  )
-                ),
-              ]
-            : [],
-        });
-
-      const tabular = formatAnnotationsToTabular(annotationToUse, columnConfig, delimiter, params);
-
-      if (params.isStreaming) {
-        formattedResults = { header: tabular.header, data: tabular.data };
-      } else {
-        formattedResults = tabular.data ? `${tabular.header}\n${tabular.data}` : tabular.header;
-      }
-
-      // Update meta message
-      const inheritanceMsg = includeInheritanceCols ? ' with inheritance columns' : '';
-      filteredResults.meta.stepsPerformed.push(
-        `Formatted output as ${format.toUpperCase()}${inheritanceMsg} using flatten-by-consequence strategy` +
-          ` with ${tabular.rowCount} rows`
-      );
+    case 'TSV':
+      formattedResults = formatTabularOutput(filteredResults, format, params, hasCnvAnnotations);
       break;
-    }
-    case 'VCF': {
-      debug(
-        `Processing VCF output format. Has vcfRecordMap: ${Boolean(results.vcfRecordMap)},
-        Has vcfHeaderLines: ${Boolean(results.vcfHeaderLines)}`
-      );
-      // Format results as VCF using the dedicated formatter module
-      // Pass the annotation data, VCF record map, and header lines from filtered results
-      let selectedRecords = filteredResults.vcfRecordMap;
-      if (filterParam && selectedRecords) {
-        const keys = new Set(
-          filteredResults.annotationData.map(
-            (annotation) => annotation.originalVariantKey || annotation.variantKey
-          )
-        );
-        selectedRecords = new Map([...selectedRecords].filter(([key]) => keys.has(key)));
-      }
-      formattedResults = formatAnnotationsToVcf(
-        filteredResults.annotationData,
-        selectedRecords,
-        filteredResults.vcfHeaderLines,
-        vlCsqFormat
-      );
-
-      filteredResults.meta.stepsPerformed.push(
-        `Formatted output as VCF with annotations added as VL_CSQ INFO field`
-      );
+    case 'VCF':
+      formattedResults = formatVcfOutput(filteredResults, filterParam, params);
       break;
-    }
     case 'SCHEMA':
       filteredResults = mapOutputToSchemaOrg(filteredResults);
       validateSchemaOrgOutput(filteredResults);

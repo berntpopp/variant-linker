@@ -12,6 +12,7 @@ const debugOutput = require('debug')('variant-linker:vcf-formatter');
 const { formatVcfCsqString } = require('./dataExtractor');
 
 const SYMBOLIC_ALT_REGEX = /^<[A-Z0-9:_.-]+>$/i;
+const BATCH_ROWS = 256;
 
 /**
  * Parses a non-VCF `CHROM-POS-REF-ALT` string, supporting hyphenated contigs by anchoring on POS/REF.
@@ -164,20 +165,24 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
     debugOutput('Processing results assuming non-VCF input. Using annotation.vcfString.');
     for (const annotation of annotationData) {
       if (!annotation || !annotation.vcfString) {
-        debugOutput(
-          `Warning: Skipping annotation due to missing 'vcfString'. ` +
-            `Input: ${annotation?.originalInput || annotation?.input}`
-        );
+        if (debugOutput.enabled) {
+          debugOutput(
+            `Warning: Skipping annotation due to missing 'vcfString'. ` +
+              `Input: ${annotation?.originalInput || annotation?.input}`
+          );
+        }
         continue;
       }
 
       // Parse vcfString: CHROM-POS-REF-ALT (supports hyphenated contigs)
       const parsedVcf = _parseVcfString(annotation.vcfString);
       if (!parsedVcf) {
-        debugOutput(
-          `Warning: Skipping due to unexpected vcfString format: '${annotation.vcfString}'. ` +
-            `Expected CHROM-POS-REF-ALT. Input: ${annotation?.originalInput}`
-        );
+        if (debugOutput.enabled) {
+          debugOutput(
+            `Warning: Skipping due to unexpected vcfString format: '${annotation.vcfString}'. ` +
+              `Expected CHROM-POS-REF-ALT. Input: ${annotation?.originalInput}`
+          );
+        }
         continue;
       }
       const { chrom, pos, ref, alt } = parsedVcf;
@@ -205,10 +210,12 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
       const key = annotation.variantKey || `${chrom}-${pos}-${ref}-${alt}`;
 
       // *** DEBUG POINT 18: Processing Non-VCF Annotation ***
-      debugOutput(
-        `_groupAnnotationsByPosition (Non-VCF Path): Processing annotation ` +
-          `Key='${key}', PosKey='${posKey}', ALT='${alt}'`
-      );
+      if (debugOutput.enabled) {
+        debugOutput(
+          `_groupAnnotationsByPosition (Non-VCF Path): Processing annotation ` +
+            `Key='${key}', PosKey='${posKey}', ALT='${alt}'`
+        );
+      }
 
       if (!positionGroups.has(posKey)) {
         positionGroups.set(posKey, {
@@ -234,10 +241,12 @@ function _groupAnnotationsByPosition(annotationData, vcfRecordMap) {
         // This could happen if the same variant was input multiple times (e.g., rsID and HGVS)
         group.alts.get(alt)?.annotations.push(annotation);
       }
-      debugOutput(
-        ` -> Updated group for PosKey='${posKey}', ALT='${alt}'. ` +
-          `Annotations count: ${group.alts.get(alt)?.annotations.length || 0}`
-      );
+      if (debugOutput.enabled) {
+        debugOutput(
+          ` -> Updated group for PosKey='${posKey}', ALT='${alt}'. ` +
+            `Annotations count: ${group.alts.get(alt)?.annotations.length || 0}`
+        );
+      }
     }
   }
   // *** DEBUG POINT 19: Final Position Groups ***
@@ -300,25 +309,31 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields, originalColum
   const firstAltData = positionGroupData.alts?.values().next().value; // For original INFO
 
   // *** DEBUG POINT 20: Formatting INFO for Position ***
-  debugOutput(
-    `_formatVcfInfoField: Formatting INFO for ` +
-      `PosKey='${positionGroupData.chrom}:${positionGroupData.pos}:${positionGroupData.ref}'`
-  );
+  if (debugOutput.enabled) {
+    debugOutput(
+      `_formatVcfInfoField: Formatting INFO for ` +
+        `PosKey='${positionGroupData.chrom}:${positionGroupData.pos}:${positionGroupData.ref}'`
+    );
+  }
 
   // --- Collect CSQ ---
   for (const [altAllele, altData] of positionGroupData.alts.entries()) {
     // *** DEBUG POINT 21: Processing ALT within INFO ***
-    debugOutput(
-      ` -> Processing ALT='${altAllele}'. Has ${altData.annotations?.length} annotation(s).`
-    );
+    if (debugOutput.enabled) {
+      debugOutput(
+        ` -> Processing ALT='${altAllele}'. Has ${altData.annotations?.length} annotation(s).`
+      );
+    }
 
     if (altData.annotations && altData.annotations.length > 0) {
       for (const annotation of altData.annotations) {
         // *** DEBUG POINT 22: Formatting CSQ String ***
         const csqString = formatVcfCsqString(annotation, vlCsqFormatFields, altAllele);
-        debugOutput(
-          `  -> CSQ for Annotation (Input='${annotation.originalInput || annotation.input}'): '${csqString}'`
-        );
+        if (debugOutput.enabled) {
+          debugOutput(
+            `  -> CSQ for Annotation (Input='${annotation.originalInput || annotation.input}'): '${csqString}'`
+          );
+        }
         if (csqString) {
           allCsqStringsForLine.push(csqString);
         }
@@ -357,9 +372,11 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields, originalColum
 
   // Add VL_CSQ tag if there were consequences
   // *** DEBUG POINT 25: Adding CSQ and Inheritance Tags ***
-  debugOutput(
-    ` -> Adding VL_CSQ: ${allCsqStringsForLine.length > 0 ? 'Yes' : 'No'}. Count: ${allCsqStringsForLine.length}`
-  );
+  if (debugOutput.enabled) {
+    debugOutput(
+      ` -> Adding VL_CSQ: ${allCsqStringsForLine.length > 0 ? 'Yes' : 'No'}. Count: ${allCsqStringsForLine.length}`
+    );
+  }
   if (allCsqStringsForLine.length > 0) {
     infoParts.push(`VL_CSQ=${allCsqStringsForLine.join(',')}`);
   }
@@ -383,7 +400,9 @@ function _formatVcfInfoField(positionGroupData, vlCsqFormatFields, originalColum
 
   const finalInfoString = infoParts.length > 0 ? infoParts.join(';') : '.';
   // *** DEBUG POINT 26: Final INFO String ***
-  debugOutput(` -> Final INFO string: '${finalInfoString}'`);
+  if (debugOutput.enabled) {
+    debugOutput(` -> Final INFO string: '${finalInfoString}'`);
+  }
   return finalInfoString;
 }
 
@@ -461,20 +480,15 @@ function _generateDefaultVcfHeader() {
 }
 
 /**
- * Formats annotation results into a complete VCF string.
+ * Builds complete VCF header lines including SV INFO/ALT declarations when needed.
  *
- * @param {import('./dataTypes').Annotation[]} annotationData - Array of annotation results.
- * @param {Map<string, import('./dataTypes').FormatterEntry>|null|undefined} vcfRecordMap - Optional map from VCF input.
- * @param {Array<string>|undefined|null} vcfHeaderLines - Optional original VCF header lines.
- * @param {Array<string>} vlCsqFormatFields - Fields for the VL_CSQ tag format.
- * @returns {string} The complete VCF formatted content.
+ * @param {import('./dataTypes').Annotation[]} annotationData
+ * @param {Array<string>|undefined|null} vcfHeaderLines
+ * @param {Array<string>} vlCsqFormatFields
+ * @returns {Array<string>}
+ * @private
  */
-function formatAnnotationsToVcf(annotationData, vcfRecordMap, vcfHeaderLines, vlCsqFormatFields) {
-  // *** DEBUG POINT 27: Starting VCF Formatting ***
-  debugOutput(
-    `formatAnnotationsToVcf: Starting formatting. ` +
-      `Annotation count=${annotationData?.length}, vcfRecordMap size=${vcfRecordMap?.size}`
-  );
+function _buildVcfHeaderLines(annotationData, vcfHeaderLines, vlCsqFormatFields) {
   const finalHeaderLines = _prepareVcfHeader(vcfHeaderLines, vlCsqFormatFields);
   if (annotationData?.some((annotation) => annotation.vcfInfo)) {
     const declarations = [
@@ -504,43 +518,92 @@ function formatAnnotationsToVcf(annotationData, vcfRecordMap, vcfHeaderLines, vl
       }
     }
   }
+  return finalHeaderLines;
+}
+
+/**
+ * Yields VCF header and batched (BATCH_ROWS = 256) data lines whose concatenation
+ * matches `formatAnnotationsToVcf` byte-for-byte without materializing one giant string.
+ *
+ * @param {import('./dataTypes').Annotation[]} annotationData - Array of annotation results.
+ * @param {Map<string, import('./dataTypes').FormatterEntry>|null|undefined} vcfRecordMap - Optional map from VCF input.
+ * @param {Array<string>|undefined|null} vcfHeaderLines - Optional original VCF header lines.
+ * @param {Array<string>} vlCsqFormatFields - Fields for the VL_CSQ tag format.
+ * @returns {Generator<string>}
+ */
+function* formatAnnotationsToVcfPieces(
+  annotationData,
+  vcfRecordMap,
+  vcfHeaderLines,
+  vlCsqFormatFields
+) {
+  if (debugOutput.enabled) {
+    debugOutput(
+      `formatAnnotationsToVcf: Starting formatting. ` +
+        `Annotation count=${annotationData?.length}, vcfRecordMap size=${vcfRecordMap?.size}`
+    );
+  }
+  const finalHeaderLines = _buildVcfHeaderLines(annotationData, vcfHeaderLines, vlCsqFormatFields);
+  if (finalHeaderLines.length > 0) {
+    yield finalHeaderLines.join('\n') + '\n';
+  }
 
   if (
     (!annotationData || !Array.isArray(annotationData) || annotationData.length === 0) &&
     !vcfRecordMap?.size
   ) {
     debugOutput('No annotation data provided for VCF output. Returning header only.');
-    return finalHeaderLines.length > 0 ? finalHeaderLines.join('\n') + '\n' : '';
+    return;
   }
 
   const positionGroups = _groupAnnotationsByPosition(annotationData, vcfRecordMap);
   debugOutput(`Grouped annotations into ${positionGroups.size} positions.`);
 
-  const outputDataLines = [];
+  /** @type {string[]} */
+  const batch = [];
+  let totalDataLines = 0;
   for (const [, groupData] of positionGroups.entries()) {
     if (!groupData.alts || groupData.alts.size === 0) continue;
     const originalColumns = groupData.originalLine ? groupData.originalLine.split('\t') : null;
     const infoString = _formatVcfInfoField(groupData, vlCsqFormatFields, originalColumns);
-    const vcfLine = _constructVcfLine(groupData, infoString, originalColumns);
-    outputDataLines.push(vcfLine);
+    batch.push(_constructVcfLine(groupData, infoString, originalColumns));
+    totalDataLines++;
+    if (batch.length === BATCH_ROWS) {
+      yield batch.join('\n') + '\n';
+      batch.length = 0;
+    }
+  }
+  if (batch.length > 0) {
+    yield batch.join('\n') + '\n';
   }
 
-  // *** DEBUG POINT 28: Final VCF Output Lines ***
-  debugOutput(`formatAnnotationsToVcf: Generated ${outputDataLines.length} data lines.`);
-  const finalOutput = [...finalHeaderLines, ...outputDataLines];
-
-  // Final check: if only header lines are present, maybe something went wrong
-  if (finalOutput.length === finalHeaderLines.length && annotationData.length > 0) {
-    debugOutput(
-      'Warning: VCF output contains only header lines, but there were annotations to process. Check grouping or formatting logic.'
-    );
+  if (debugOutput.enabled) {
+    debugOutput(`formatAnnotationsToVcf: Generated ${totalDataLines} data lines.`);
+    if (totalDataLines === 0 && annotationData.length > 0) {
+      debugOutput(
+        'Warning: VCF output contains only header lines, but there were annotations to process. Check grouping or formatting logic.'
+      );
+    }
   }
+}
 
-  // Join lines and add a trailing newline for valid VCF format
-  return finalOutput.join('\n') + (finalOutput.length > 0 ? '\n' : '');
+/**
+ * Formats annotation results into a complete VCF string.
+ *
+ * @param {import('./dataTypes').Annotation[]} annotationData - Array of annotation results.
+ * @param {Map<string, import('./dataTypes').FormatterEntry>|null|undefined} vcfRecordMap - Optional map from VCF input.
+ * @param {Array<string>|undefined|null} vcfHeaderLines - Optional original VCF header lines.
+ * @param {Array<string>} vlCsqFormatFields - Fields for the VL_CSQ tag format.
+ * @returns {string} The complete VCF formatted content.
+ */
+function formatAnnotationsToVcf(annotationData, vcfRecordMap, vcfHeaderLines, vlCsqFormatFields) {
+  return Array.from(
+    formatAnnotationsToVcfPieces(annotationData, vcfRecordMap, vcfHeaderLines, vlCsqFormatFields)
+  ).join('');
 }
 
 module.exports = {
   formatAnnotationsToVcf,
+  formatAnnotationsToVcfPieces,
   // Do NOT export internal helpers
 };

@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const defaults = require('../../config/cliDefaults.json');
 const { analyzeVariant } = require('../variantLinkerCore');
 const { readVariantsFromVcf } = require('../vcfReader');
@@ -19,6 +20,31 @@ function parseSampleMap(value) {
     throw new Error('sample-map must contain three distinct IDs: Index,Mother,Father');
   }
   return { index: ids[0], mother: ids[1], father: ids[2] };
+}
+
+/**
+ * Writes string or iterable piece output atomically via a sibling temp file + rename.
+ * Preserves any existing target file and unlinks the temp file on mid-stream error.
+ * @param {string} savePath
+ * @param {string|Iterable<string>} content
+ * @returns {Promise<void>}
+ */
+async function writeFileAtomically(savePath, content) {
+  const tempPath = path.join(
+    path.dirname(savePath),
+    `.${path.basename(savePath)}.${process.pid}.tmp`
+  );
+  try {
+    await fs.promises.writeFile(tempPath, content);
+    await fs.promises.rename(tempPath, savePath);
+  } catch (error) {
+    try {
+      await fs.promises.unlink(tempPath);
+    } catch {
+      // Ignore cleanup errors if the temp file was never created
+    }
+    throw error;
+  }
 }
 
 /** @param {import('../analysisTypes').CliParams} params */
@@ -81,35 +107,51 @@ async function processFileBased(params) {
           pickOutput: false,
         });
   if (typeof result === 'string') throw new Error('Unexpected serialized analysis result');
+  const cliParams =
+    /** @type {import('../analysisTypes').CliParams & {clinicalColumns?: boolean, includeClinicalColumns?: boolean}} */ (
+      params
+    );
   const content = filterAndFormatResults(
     result,
     params.filter ? JSON.parse(params.filter) : null,
     params.output,
-    {
+    /** @type {import('../analysisTypes').AnalysisParams} */ ({
       ...params,
       scoringConfig,
       variants: undefined,
       sampleMap: undefined,
       isStreaming: false,
       jsonPieces: true,
-    }
+      includeClinicalColumns: Boolean(
+        cliParams.clinicalColumns || cliParams.includeClinicalColumns
+      ),
+    })
   );
   if (typeof content === 'object' && 'header' in content)
     throw new Error('Expected complete formatted output');
   const savePath = params.save || params.outputFile;
   if (savePath) {
-    await fs.promises.writeFile(savePath, content);
+    await writeFileAtomically(savePath, content);
     console.error('Results saved to ' + savePath);
   } else if (typeof content !== 'string') {
-    for (const piece of content) await writeOutput(piece);
-    await writeOutput('\n');
+    let endsWithNewline = false;
+    for (const piece of content) {
+      if (piece.length > 0) {
+        await writeOutput(piece);
+        endsWithNewline = piece.endsWith('\n');
+      }
+    }
+    if (!endsWithNewline) await writeOutput('\n');
   } else {
     await writeOutput(content.endsWith('\n') ? content : content + '\n');
   }
-  if (
-    result.annotationData.some((annotation) => annotation.error) ||
-    Object.values(result.meta.liftoverMeta || {}).some((entry) => entry.status !== 'success')
-  ) {
+  const failedCount =
+    result.annotationData.filter((annotation) => annotation?.error).length +
+    Object.values(result.meta.liftoverMeta || {}).filter(
+      (entry) => entry && entry.status !== 'success'
+    ).length;
+  if (failedCount > 0) {
+    console.error(`Failed inputs: ${failedCount}`);
     process.exitCode = 1;
   }
 }

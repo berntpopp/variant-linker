@@ -466,4 +466,176 @@ describe('Tabular optimization & byte-for-byte equivalence', () => {
       assert.equal(serializeCell({ a: 'x,y' }, ',', {}), '"{""a"":""x,y""}"');
     });
   });
+
+  describe('Chunked VCF/TSV/CSV piece generators & CLI file.js contracts', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const nock = require('nock');
+    const sinon = require('sinon');
+    const { filterAndFormatResults } = require('../src/variantLinkerProcessor');
+    const { formatAnnotationsToVcf, formatAnnotationsToVcfPieces } = require('../src/vcfFormatter');
+    const { vlCsqFormat } = require('../src/output/vcfFields');
+    const { jsonPieces } = require('../src/output/pieces');
+    const { processFileBased } = require('../src/cli/file');
+
+    const collect = (out) => (typeof out === 'string' ? out : Array.from(out).join(''));
+    const mockVep = (body) =>
+      nock('https://rest.ensembl.org')
+        .post('/vep/homo_sapiens/region')
+        .query(true)
+        .reply(200, body);
+    const sampleVepItem = {
+      input: '1 100 . A G . . .',
+      seq_region_name: '1',
+      start: 100,
+      end: 100,
+      strand: 1,
+      allele_string: 'A/G',
+      most_severe_consequence: 'missense_variant',
+      transcript_consequences: [{ variant_allele: 'G', gene_symbol: 'G1', impact: 'MODERATE' }],
+    };
+
+    afterEach(() => nock.cleanAll());
+
+    it('exports jsonPieces and matches TSV/CSV/VCF piece generators byte-for-byte', () => {
+      const payload = { meta: { stepsPerformed: ['done'] }, annotationData: [sampleVepItem] };
+      assert.equal(collect(jsonPieces(payload, true)), JSON.stringify(payload));
+      assert.equal(collect(jsonPieces(payload, false)), JSON.stringify(payload, null, 2));
+
+      const emptyCol = [{ header: 'M', path: 'nope', isConsequenceLevel: true, defaultValue: '' }];
+      const batch513 = Array.from({ length: 513 }, (_, i) => ({
+        originalInput: `1-${Math.floor(i / 2) + 100}-A-${i % 2 ? 'T' : 'G'}`,
+        vcfString: `1-${Math.floor(i / 2) + 100}-A-${i % 2 ? 'T' : 'G'}`,
+        variantKey: `1-${Math.floor(i / 2) + 100}-A-${i % 2 ? 'T' : 'G'}`,
+        input: `1 ${i + 1} . A G`,
+        seq_region_name: '1',
+        start: i + 1,
+        end: i + 1,
+        strand: 1,
+        allele_string: 'A/G',
+        transcript_consequences: [
+          {
+            variant_allele: i % 2 ? 'T' : 'G',
+            gene_symbol: `G${i}`,
+            impact: i % 3 ? 'MODERATE' : 'HIGH',
+          },
+        ],
+      }));
+      const cases = [
+        { annotations: [], columnConfig: undefined },
+        { annotations: [{ transcript_consequences: [{}] }], columnConfig: emptyCol },
+        { annotations: [{ transcript_consequences: [{}, {}] }], columnConfig: emptyCol },
+        { annotations: [{ transcript_consequences: [{}] }], columnConfig: [] },
+        { annotations: [{ transcript_consequences: [{}, {}, {}] }], columnConfig: [] },
+        { annotations: buildEdgeCaseAnnotations(), columnConfig: undefined },
+        { annotations: batch513, columnConfig: undefined },
+      ];
+      for (const fmt of ['TSV', 'CSV']) {
+        for (const tc of cases) {
+          const base = { annotationData: tc.annotations, meta: { stepsPerformed: [] } };
+          const str = filterAndFormatResults(base, null, fmt, { columnConfig: tc.columnConfig });
+          assert.equal(typeof str, 'string');
+          const pieces = filterAndFormatResults(base, null, fmt, {
+            columnConfig: tc.columnConfig,
+            jsonPieces: true,
+          });
+          assert.notEqual(typeof pieces, 'string');
+          assert.equal(collect(pieces), str);
+        }
+      }
+
+      assert.equal(
+        collect(formatAnnotationsToVcfPieces([], null, null, vlCsqFormat)),
+        formatAnnotationsToVcf([], null, null, vlCsqFormat)
+      );
+      const vcfPieces = Array.from(formatAnnotationsToVcfPieces(batch513, null, null, vlCsqFormat));
+      assert.ok(vcfPieces.length >= 2);
+      assert.equal(vcfPieces.join(''), formatAnnotationsToVcf(batch513, null, null, vlCsqFormat));
+
+      const base = { annotationData: batch513, meta: { stepsPerformed: [] } };
+      const filter = { 'transcript_consequences.*.impact': { eq: 'HIGH' } };
+      const fStr = filterAndFormatResults(base, filter, 'VCF');
+      assert.equal(typeof fStr, 'string');
+      assert.equal(
+        collect(filterAndFormatResults(base, filter, 'VCF', { jsonPieces: true })),
+        fStr
+      );
+    });
+
+    it('emits single trailing stdout newline, atomic --save on mid-stream error, and Failed inputs: N', async () => {
+      for (const output of ['VCF', 'TSV', 'JSON']) {
+        mockVep([sampleVepItem]);
+        const chunks = [];
+        const stubWrite = sinon.stub(process.stdout, 'write').callsFake((chunk, cb) => {
+          chunks.push(String(chunk));
+          if (typeof cb === 'function') cb();
+          return true;
+        });
+        try {
+          await processFileBased({ variant: '1-100-A-G', output, cache: false });
+          const text = chunks.join('');
+          assert.ok(text.endsWith('\n') && !text.endsWith('\n\n'), `${output} newline contract`);
+        } finally {
+          stubWrite.restore();
+        }
+      }
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-atomic-save-'));
+      const targetPath = path.join(tmpDir, 'out.tsv');
+      fs.writeFileSync(targetPath, 'ORIGINAL_GOOD_CONTENT\n');
+      mockVep([sampleVepItem]);
+      const boomCol = [
+        {
+          header: 'B',
+          path: 'originalInput',
+          isConsequenceLevel: false,
+          formatter: () => {
+            throw new Error('boom mid-stream');
+          },
+        },
+      ];
+      try {
+        await assert.rejects(
+          () =>
+            processFileBased({
+              variant: '1-100-A-G',
+              output: 'TSV',
+              save: targetPath,
+              columnConfig: boomCol,
+              cache: false,
+            }),
+          /boom mid-stream/
+        );
+        assert.equal(fs.readFileSync(targetPath, 'utf8'), 'ORIGINAL_GOOD_CONTENT\n');
+        assert.deepEqual(
+          fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp')),
+          []
+        );
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+
+      mockVep([sampleVepItem]);
+      const prevExit = process.exitCode;
+      const stderrLines = [];
+      const stubErr = sinon
+        .stub(console, 'error')
+        .callsFake((...a) => stderrLines.push(a.join(' ')));
+      const stubWrite = sinon.stub(process.stdout, 'write').callsFake((_c, cb) => {
+        if (typeof cb === 'function') cb();
+        return true;
+      });
+      try {
+        process.exitCode = undefined;
+        await processFileBased({ variants: '1-100-A-G,1-200-C-T', output: 'JSON', cache: false });
+        assert.equal(process.exitCode, 1);
+        assert.ok(stderrLines.some((l) => l.includes('Failed inputs: 1')));
+      } finally {
+        process.exitCode = prevExit;
+        stubErr.restore();
+        stubWrite.restore();
+      }
+    });
+  });
 });
