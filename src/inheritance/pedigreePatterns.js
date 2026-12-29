@@ -201,8 +201,8 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
 
   // 3. Check the pattern that needs one copy: autosomal or X-linked dominant, Y or mtDNA
   // A female has no Y chromosome, so her phenotype rules Y linkage out and her Y calls are noise.
-  // On non-PAR X, father-to-son transmission (affected hemizygous son with ref mother and affected
-  // variant father) rules out X-linked dominant inheritance.
+  // On non-PAR X, father-to-son transmission (affected hemizygous son with ref mother and
+  // variant father, regardless of paternal phenotype) rules out X-linked dominant inheritance.
   const onY = chromosomeType === 'Y';
   let singleCopyConsistent =
     !affectedWithoutVariant &&
@@ -219,7 +219,6 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
         _isHemizygous(affectedId, genotype, pedigreeData) &&
         genotypeUtils.isRef(genotypes.get(pedData.motherId)) &&
         pedData.fatherId &&
-        affectedIndividuals.has(pedData.fatherId) &&
         genotypeUtils.isVariant(genotypes.get(pedData.fatherId))
       ) {
         singleCopyConsistent = false;
@@ -316,10 +315,6 @@ function _deducePedBasedPatterns(genotypes, pedigreeData, chromosomeType) {
       `  Status check - Affected without variant: ${affectedWithoutVariant}, ` +
         `Unaffected with variant: ${unaffectedWithVariant}`
     );
-  } else if (unaffectedWithVariant && !consistentPatterns.includes('incomplete_penetrance')) {
-    // Add general incomplete penetrance if not added by the single-copy check
-    consistentPatterns.push('incomplete_penetrance');
-    debugDetailed("  PED Mode: Added 'incomplete_penetrance' (unaffected have variant).");
   }
 
   // Final fallback

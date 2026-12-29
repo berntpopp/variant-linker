@@ -444,5 +444,90 @@ describe('Inheritance family contracts', () => {
       assert.equal(res.get('1-100-A-G').prioritizedPattern, 'compound_heterozygous');
       assert.equal(res.get('1-200-C-T').prioritizedPattern, 'compound_heterozygous');
     });
+
+    it('keeps autosomal_dominant when affected father transmits A and unaffected mother transmits benign SNP B', () => {
+      const ped = parsePedigreeText(
+        'F1 child father mother 1 2\nF1 father 0 0 1 2\nF1 mother 0 0 2 1\n'
+      );
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'PKD1' },
+        { variantKey: '1-200-C-T', gene_symbol: 'PKD1' },
+      ];
+      const gt = new Map([
+        ['1-100-A-G', trio('0/1', '0/0', '0/1')],
+        ['1-200-C-T', trio('0/1', '0/1', '0/0')],
+      ]);
+      const res = analyzeInheritanceForSample(anns, gt, ped, null);
+      assert.equal(res.get('1-100-A-G').prioritizedPattern, 'autosomal_dominant');
+      assert.equal(res.get('1-100-A-G').compHetDetails, undefined);
+      assert.equal(res.get('1-200-C-T').prioritizedPattern, 'incomplete_segregation');
+    });
+
+    it('keeps autosomal_dominant when affected father transmits A and a benign SNP B is carried by both parents', () => {
+      const ped = parsePedigreeText(
+        'F1 child father mother 1 2\nF1 father 0 0 1 2\nF1 mother 0 0 2 1\n'
+      );
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'PKD1' },
+        { variantKey: '1-200-C-T', gene_symbol: 'PKD1' },
+      ];
+      const gt = new Map([
+        ['1-100-A-G', trio('0/1', '0/0', '0/1')],
+        ['1-200-C-T', trio('0/1', '0/1', '0/1')],
+      ]);
+      const res = analyzeInheritanceForSample(anns, gt, ped, null);
+      assert.equal(res.get('1-100-A-G').prioritizedPattern, 'autosomal_dominant');
+      assert.equal(res.get('1-100-A-G').compHetDetails?.isCandidate, false);
+    });
+
+    it('retains possible compound_heterozygous in an affected singleton without parents', () => {
+      const ped = parsePedigreeText('F1 child 0 0 1 2\n');
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'ABCA4' },
+        { variantKey: '1-200-C-T', gene_symbol: 'ABCA4' },
+      ];
+      const gt = new Map([
+        ['1-100-A-G', new Map([['child', '0/1']])],
+        ['1-200-C-T', new Map([['child', '0/1']])],
+      ]);
+      const res = analyzeInheritanceForSample(anns, gt, ped, null);
+      assert.equal(
+        res.get('1-100-A-G').prioritizedPattern,
+        'compound_heterozygous_possible_missing_parents'
+      );
+      assert.equal(
+        res.get('1-200-C-T').prioritizedPattern,
+        'compound_heterozygous_possible_missing_parents'
+      );
+    });
+
+    it('still prioritizes confirmed compound_heterozygous when unaffected carrier parents transmit trans variants', () => {
+      const anns = [
+        { variantKey: '1-100-A-G', gene_symbol: 'ABCA4' },
+        { variantKey: '1-200-C-T', gene_symbol: 'ABCA4' },
+      ];
+      const gt = new Map([
+        ['1-100-A-G', trio('0/1', '0/0', '0/1')],
+        ['1-200-C-T', trio('0/1', '0/1', '0/0')],
+      ]);
+      const res = analyzeInheritanceForSample(anns, gt, pedigree, null);
+      assert.equal(res.get('1-100-A-G').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(res.get('1-200-C-T').prioritizedPattern, 'compound_heterozygous');
+      assert.equal(res.get('1-100-A-G').compHetDetails?.isCandidate, true);
+    });
+
+    it('rejects x_linked_dominant on non-PAR X when affected son has unaffected variant father and ref mother', () => {
+      const ped = parsePedigreeText(
+        'F1 father 0 0 1 1\nF1 mother 0 0 2 1\nF1 child father mother 1 2\n'
+      );
+      const res = analyzeInheritanceForSample(
+        [{ variantKey: 'X-50000000-A-G' }],
+        new Map([['X-50000000-A-G', trio('1', '0/0', '1')]]),
+        ped,
+        null
+      ).get('X-50000000-A-G');
+      assert.ok(!res.possiblePatterns.includes('x_linked_dominant'));
+      assert.equal(res.prioritizedPattern, 'de_novo');
+    });
   });
 });

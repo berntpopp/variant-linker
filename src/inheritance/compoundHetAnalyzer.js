@@ -48,13 +48,21 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
   }
 
   // Collect unaffected family members (used to exclude recessive variants that are hom-alt
-  // or trans-compound-het in an unaffected individual).
+  // or trans-compound-het in an unaffected individual) and other affected family members
+  // (used to exclude candidate het variants where a genotyped affected relative is hom-ref,
+  // preventing benign parental SNPs from pairing against a vertical dominant variant; caveat:
+  // assumes locus homogeneity and does not model rare intrafamilial phenocopies).
   /** @type {string[]} */
   const unaffectedIds = [];
+  /** @type {string[]} */
+  const affectedIds = [];
   if (pedigreeData && pedigreeData.size > 0) {
     for (const [sampleId, member] of pedigreeData.entries()) {
-      if (sampleId !== indexSampleId && Number(member.affectedStatus) === 1) {
+      if (sampleId === indexSampleId) continue;
+      if (Number(member.affectedStatus) === 1) {
         unaffectedIds.push(sampleId);
+      } else if (Number(member.affectedStatus) === 2) {
+        affectedIds.push(sampleId);
       }
     }
   }
@@ -88,6 +96,12 @@ function analyzeCompoundHeterozygous(geneVariants, genotypesMap, pedigreeData, i
       if (unaffectedIds.some((id) => isHomAlt(variantGenotypes.get(id)))) {
         debugDetailed(
           `  CompHet: Skipping ${variantKey} - an unaffected family member is homozygous ALT.`
+        );
+        continue;
+      }
+      if (affectedIds.some((id) => isRef(variantGenotypes.get(id)))) {
+        debugDetailed(
+          `  CompHet: Skipping ${variantKey} - an affected family member is homozygous REF.`
         );
         continue;
       }
