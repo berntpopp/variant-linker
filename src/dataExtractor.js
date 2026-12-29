@@ -9,7 +9,11 @@
 const debug = require('debug')('variant-linker:data-extractor');
 const { getDefaultColumnConfig } = require('./output/columns');
 const { formatVcfCsqString } = require('./output/csq');
-const { formatToTabular, serializeCell } = require('./output/tabular');
+const {
+  createAnnotationTabularFormatter,
+  formatToTabular,
+  serializeCellWithMode,
+} = require('./output/tabular');
 
 // Standard VEP and internal metadata fields excluded from detected scoring columns.
 const STANDARD_ANNOTATION_FIELDS = new Set([
@@ -55,6 +59,88 @@ const STANDARD_ANNOTATION_FIELDS = new Set([
   'user_feature_overlap',
 ]);
 
+// Hot consequence-level single-segment keys mapped to static switch IDs so V8
+// uses monomorphic property loads instead of megamorphic keyed lookups.
+const KNOWN_CSQ_FIELD_IDS = new Map([
+  ['impact', 1],
+  ['gene_symbol', 2],
+  ['gene_id', 3],
+  ['feature_type', 4],
+  ['transcript_id', 5],
+  ['consequence_terms', 6],
+  ['mane_select', 7],
+  ['hgvsc', 8],
+  ['hgvsp', 9],
+  ['protein_start', 10],
+  ['amino_acids', 11],
+  ['codons', 12],
+  ['cadd_phred', 13],
+  ['sift_prediction', 14],
+  ['polyphen_prediction', 15],
+  ['bp_overlap', 16],
+  ['percentage_overlap', 17],
+]);
+
+const KIND_EMPTY = 0;
+const KIND_SIMPLE = 1;
+const KIND_SIMPLE_FMT = 2;
+const KIND_NESTED = 3;
+const KIND_WILDCARD = 4;
+
+/**
+ * @typedef {import('./output/tabular').ColumnFormatter} ColumnFormatter
+ * @typedef {import('./output/tabular').CompiledColumn} CompiledColumn
+ */
+
+/**
+ * Reads a single-segment property using a static monomorphic property access
+ * for hot VEP consequence fields, falling back to keyed access for custom fields.
+ * @param {Record<string,unknown>} source
+ * @param {number} fieldId
+ * @param {string} key
+ * @returns {unknown}
+ */
+function readSimpleField(source, fieldId, key) {
+  switch (fieldId) {
+    case 1:
+      return source.impact;
+    case 2:
+      return source.gene_symbol;
+    case 3:
+      return source.gene_id;
+    case 4:
+      return source.feature_type;
+    case 5:
+      return source.transcript_id;
+    case 6:
+      return source.consequence_terms;
+    case 7:
+      return source.mane_select;
+    case 8:
+      return source.hgvsc;
+    case 9:
+      return source.hgvsp;
+    case 10:
+      return source.protein_start;
+    case 11:
+      return source.amino_acids;
+    case 12:
+      return source.codons;
+    case 13:
+      return source.cadd_phred;
+    case 14:
+      return source.sift_prediction;
+    case 15:
+      return source.polyphen_prediction;
+    case 16:
+      return source.bp_overlap;
+    case 17:
+      return source.percentage_overlap;
+    default:
+      return source[key];
+  }
+}
+
 /**
  * Detects scoring fields present in annotation data.
  * Scoring fields are those that don't exist in the standard VEP output
@@ -86,6 +172,64 @@ function detectScoringFields(annotationData) {
 }
 
 /**
+ * Traverses a pre-split dot-notation path (supporting `*` array wildcards)
+ * without re-splitting or joining subpaths per array element.
+ *
+ * @param {Record<string,unknown>} source
+ * @param {readonly string[]} parts
+ * @param {number} startIndex
+ * @param {unknown} defaultValue
+ * @param {ColumnFormatter | null} formatter
+ * @param {import('./dataTypes').Annotation} [parent]
+ * @returns {unknown}
+ */
+function extractNestedByParts(source, parts, startIndex, defaultValue, formatter, parent) {
+  /** @type {unknown} */
+  let current = source;
+  for (let i = startIndex; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '*') {
+      if (!Array.isArray(current)) return defaultValue;
+      const nextIndex = i + 1;
+      const hasSubpath =
+        nextIndex < parts.length && !(nextIndex === parts.length - 1 && parts[nextIndex] === '');
+      if (current.length === 0) return defaultValue;
+      if (!hasSubpath) return formatter ? formatter(current, source, parent) : current;
+      const results = new Array(current.length);
+      const isSingleSubpart = nextIndex === parts.length - 1;
+      const subKey = parts[nextIndex];
+      for (let j = 0; j < current.length; j++) {
+        const item = current[j];
+        if (!item || typeof item !== 'object') {
+          results[j] = defaultValue || '';
+        } else if (isSingleSubpart) {
+          const val = /** @type {Record<string,unknown>} */ (item)[subKey];
+          results[j] = val === undefined || val === null ? defaultValue : val;
+        } else {
+          results[j] = extractNestedByParts(
+            /** @type {Record<string,unknown>} */ (item),
+            parts,
+            nextIndex,
+            defaultValue,
+            null,
+            parent
+          );
+        }
+      }
+      return formatter ? formatter(results, source, parent) : results;
+    }
+
+    if (current === undefined || current === null || typeof current !== 'object') {
+      return defaultValue;
+    }
+    current = /** @type {Record<string,unknown>} */ (current)[part];
+  }
+
+  if (current === undefined || current === null) return defaultValue;
+  return formatter ? formatter(current, source, parent) : current;
+}
+
+/**
  * Extracts a field value from an object based on field configuration.
  * Supports dot notation paths and custom formatting.
  *
@@ -100,100 +244,159 @@ function extractField(dataObject, fieldConfig, parent) {
   }
 
   const source = /** @type {Record<string,unknown>} */ (dataObject);
-  // Handle simple paths without dots
-  if (!fieldConfig.path.includes('.')) {
-    const value = source[fieldConfig.path];
+  const path = fieldConfig.path;
+  const formatter = fieldConfig.formatter || null;
+
+  if (!path.includes('.')) {
+    const value = source[path];
     if (value === undefined || value === null) {
-      return fieldConfig.formatter
-        ? fieldConfig.formatter(fieldConfig.defaultValue, source, parent)
+      return formatter
+        ? formatter(fieldConfig.defaultValue, source, parent)
         : fieldConfig.defaultValue;
     }
-    return fieldConfig.formatter ? fieldConfig.formatter(value, source, parent) : value;
+    return formatter ? formatter(value, source, parent) : value;
   }
 
-  // Handle nested paths with dot notation
-  const parts = fieldConfig.path.split('.');
-  /** @type {unknown} */
-  let current = dataObject;
-  let wildcardMode = false;
-  /** @type {unknown[]} */
-  let results = [];
-
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-
-    // Handle wildcards for array traversal
-    if (part === '*') {
-      wildcardMode = true;
-      if (!Array.isArray(current)) {
-        return fieldConfig.defaultValue;
-      }
-
-      const subpath = parts.slice(i + 1).join('.');
-      if (!subpath) {
-        results = current;
-        break;
-      }
-
-      for (const item of current) {
-        const subConfig = {
-          path: subpath,
-          defaultValue: fieldConfig.defaultValue,
-        };
-        results.push(extractField(item, subConfig, parent));
-      }
-      break;
-    }
-
-    if (current === undefined || current === null || typeof current !== 'object') {
-      return fieldConfig.defaultValue;
-    }
-
-    current = /** @type {Record<string,unknown>} */ (current)[part];
-  }
-
-  if (wildcardMode) {
-    if (results.length === 0) {
-      return fieldConfig.defaultValue;
-    }
-    return fieldConfig.formatter ? fieldConfig.formatter(results, source, parent) : results;
-  }
-
-  if (current === undefined || current === null) {
-    return fieldConfig.defaultValue;
-  }
-
-  return fieldConfig.formatter ? fieldConfig.formatter(current, source, parent) : current;
+  return extractNestedByParts(
+    source,
+    path.split('.'),
+    0,
+    fieldConfig.defaultValue,
+    formatter,
+    parent
+  );
 }
 
 /**
- * Partition columns once into top-level and consequence-level arrays with their indices.
- * @param {import('./analysisTypes').Column[]} columnConfig
- */
-function partitionColumns(columnConfig) {
-  /** @type {{index: number, config: import('./analysisTypes').Column}[]} */
-  const topColumns = [];
-  /** @type {{index: number, config: import('./analysisTypes').Column}[]} */
-  const consequenceColumns = [];
-  for (let i = 0; i < columnConfig.length; i++) {
-    const config = columnConfig[i];
-    if (config.isConsequenceLevel) consequenceColumns.push({ index: i, config });
-    else topColumns.push({ index: i, config });
-  }
-  return { topColumns, consequenceColumns };
-}
-
-/**
- * Resolve default consequence value, preserving CADD top-level fallback when no consequences exist.
+ * Compile a single column definition once so path splitting, wildcard detection,
+ * field ID lookup, and default serialization are never repeated per row.
+ *
  * @param {import('./analysisTypes').Column} config
- * @param {import('./dataTypes').Annotation} annotation
+ * @param {number} slotIndex
+ * @param {boolean} withSerializedDefaults
+ * @param {number} mode
+ * @param {string} delimiter
+ * @param {boolean} spreadsheetSafe
+ * @returns {CompiledColumn}
+ */
+function compileColumn(
+  config,
+  slotIndex,
+  withSerializedDefaults,
+  mode,
+  delimiter,
+  spreadsheetSafe
+) {
+  const header = config ? config.header : '';
+  const path = config && typeof config.path === 'string' ? config.path : '';
+  const defaultValue = config ? config.defaultValue : undefined;
+  const formatter = config && typeof config.formatter === 'function' ? config.formatter : null;
+  const serDefault = withSerializedDefaults
+    ? serializeCellWithMode(defaultValue, mode, delimiter, spreadsheetSafe)
+    : '';
+  const serInvalid = withSerializedDefaults
+    ? serializeCellWithMode(defaultValue || '', mode, delimiter, spreadsheetSafe)
+    : '';
+
+  if (!path) {
+    return {
+      kind: KIND_EMPTY,
+      slotIndex,
+      header,
+      key: '',
+      fieldId: 0,
+      parts: null,
+      defaultValue,
+      formatter: null,
+      serDefault: serInvalid,
+      serInvalid,
+      isCadd: false,
+    };
+  }
+
+  if (!path.includes('.')) {
+    return {
+      kind: formatter ? KIND_SIMPLE_FMT : KIND_SIMPLE,
+      slotIndex,
+      header,
+      key: path,
+      fieldId: KNOWN_CSQ_FIELD_IDS.get(path) || 0,
+      parts: null,
+      defaultValue,
+      formatter,
+      serDefault,
+      serInvalid,
+      isCadd: path === 'cadd_phred',
+    };
+  }
+
+  const parts = path.split('.');
+  return {
+    kind: parts.includes('*') ? KIND_WILDCARD : KIND_NESTED,
+    slotIndex,
+    header,
+    key: path,
+    fieldId: 0,
+    parts,
+    defaultValue,
+    formatter,
+    serDefault,
+    serInvalid,
+    isCadd: false,
+  };
+}
+
+/**
+ * Extract a value using a pre-compiled column descriptor.
+ *
+ * @param {unknown} dataObject
+ * @param {CompiledColumn} col
+ * @param {import('./dataTypes').Annotation} [parent]
  * @returns {unknown}
  */
-function fallbackConsequenceValue(config, annotation) {
-  if (config.path === 'cadd_phred' && annotation.cadd_phred !== undefined) {
-    return annotation.cadd_phred;
+function extractCompiled(dataObject, col, parent) {
+  if (col.kind === KIND_EMPTY || !dataObject || typeof dataObject !== 'object') {
+    return col.defaultValue || '';
   }
-  return config.defaultValue;
+  const source = /** @type {Record<string,unknown>} */ (dataObject);
+  if (col.kind === KIND_SIMPLE) {
+    const value = readSimpleField(source, col.fieldId, col.key);
+    return value === undefined || value === null ? col.defaultValue : value;
+  }
+  if (col.kind === KIND_SIMPLE_FMT) {
+    const value = readSimpleField(source, col.fieldId, col.key);
+    const fn = /** @type {ColumnFormatter} */ (col.formatter);
+    return fn(value === undefined || value === null ? col.defaultValue : value, source, parent);
+  }
+  const parts = /** @type {string[]} */ (col.parts);
+  if (col.kind === KIND_NESTED) {
+    /** @type {unknown} */
+    let current = source;
+    for (let i = 0; i < parts.length; i++) {
+      if (current === undefined || current === null || typeof current !== 'object') {
+        return col.defaultValue;
+      }
+      current = /** @type {Record<string,unknown>} */ (current)[parts[i]];
+    }
+    if (current === undefined || current === null) return col.defaultValue;
+    return col.formatter ? col.formatter(current, source, parent) : current;
+  }
+  return extractNestedByParts(source, parts, 0, col.defaultValue, col.formatter, parent);
+}
+
+/**
+ * Count total flattened output rows across annotations for exact pre-allocation.
+ * @param {import('./dataTypes').Annotation[]} annotationData
+ * @returns {number}
+ */
+function countFlattenedRows(annotationData) {
+  let total = 0;
+  for (let a = 0; a < annotationData.length; a++) {
+    const ann = annotationData[a];
+    const consequences = ann && typeof ann === 'object' ? ann.transcript_consequences : undefined;
+    total += Array.isArray(consequences) && consequences.length > 0 ? consequences.length : 1;
+  }
+  return total;
 }
 
 /**
@@ -210,38 +413,57 @@ function flattenAnnotationData(annotationData, columnConfig = getDefaultColumnCo
     return [];
   }
 
-  const { topColumns, consequenceColumns } = partitionColumns(columnConfig);
-  const flatRows = [];
+  /** @type {CompiledColumn[]} */
+  const topColumns = [];
+  /** @type {CompiledColumn[]} */
+  const consequenceColumns = [];
+  for (let i = 0; i < columnConfig.length; i++) {
+    const config = columnConfig[i];
+    const compiled = compileColumn(config, i, false, 0, ',', false);
+    if (config && config.isConsequenceLevel) consequenceColumns.push(compiled);
+    else topColumns.push(compiled);
+  }
+
+  const flatRows = new Array(countFlattenedRows(annotationData));
+  let rowIdx = 0;
+  const topLen = topColumns.length;
+  const csqLen = consequenceColumns.length;
+  /** @type {unknown[]} */
+  const topValues = new Array(topLen);
   debug(`Flattening ${annotationData.length} annotation(s)`);
 
   for (let a = 0; a < annotationData.length; a++) {
     const annotation = annotationData[a];
-    /** @type {Record<string,unknown>} */
-    const topLevelData = {};
-
-    for (let i = 0; i < topColumns.length; i++) {
-      const config = topColumns[i].config;
-      topLevelData[config.header] = extractField(annotation, config);
+    for (let i = 0; i < topLen; i++) {
+      topValues[i] = extractCompiled(annotation, topColumns[i]);
     }
 
-    const consequences = annotation.transcript_consequences;
+    const consequences =
+      annotation && typeof annotation === 'object' ? annotation.transcript_consequences : undefined;
     if (Array.isArray(consequences) && consequences.length > 0) {
       for (let c = 0; c < consequences.length; c++) {
         const consequence = consequences[c];
-        const rowData = { ...topLevelData };
-        for (let i = 0; i < consequenceColumns.length; i++) {
-          const config = consequenceColumns[i].config;
-          rowData[config.header] = extractField(consequence, config, annotation);
+        /** @type {Record<string,unknown>} */
+        const rowData = {};
+        for (let i = 0; i < topLen; i++) rowData[topColumns[i].header] = topValues[i];
+        for (let i = 0; i < csqLen; i++) {
+          const col = consequenceColumns[i];
+          rowData[col.header] = extractCompiled(consequence, col, annotation);
         }
-        flatRows.push(rowData);
+        flatRows[rowIdx++] = rowData;
       }
     } else {
-      const rowData = { ...topLevelData };
-      for (let i = 0; i < consequenceColumns.length; i++) {
-        const config = consequenceColumns[i].config;
-        rowData[config.header] = fallbackConsequenceValue(config, annotation);
+      /** @type {Record<string,unknown>} */
+      const rowData = {};
+      for (let i = 0; i < topLen; i++) rowData[topColumns[i].header] = topValues[i];
+      const hasTopCadd = Boolean(
+        annotation && typeof annotation === 'object' && annotation.cadd_phred !== undefined
+      );
+      for (let i = 0; i < csqLen; i++) {
+        const col = consequenceColumns[i];
+        rowData[col.header] = col.isCadd && hasTopCadd ? annotation.cadd_phred : col.defaultValue;
       }
-      flatRows.push(rowData);
+      flatRows[rowIdx++] = rowData;
     }
   }
 
@@ -250,72 +472,72 @@ function flattenAnnotationData(annotationData, columnConfig = getDefaultColumnCo
 }
 
 /**
- * Formats annotations directly to CSV/TSV lines without materializing intermediate row objects,
- * pre-serializing annotation-level cells once per variant.
- *
- * @param {import('./dataTypes').Annotation[]} annotationData
+ * Partition columns into collapsed contiguous top-level groups and categorized
+ * consequence columns for batched direct tabular serialization.
  * @param {import('./analysisTypes').Column[]} columnConfig
+ * @param {number} mode
  * @param {string} delimiter
- * @param {import('./output/tabular').TabularOptions} [options]
- * @returns {{header: string, data: string, rowCount: number}}
+ * @param {boolean} spreadsheetSafe
+ * @returns {import('./output/tabular').TabularPlan}
  */
-function formatAnnotationsToTabular(
-  annotationData,
-  columnConfig = getDefaultColumnConfig(),
-  delimiter = ',',
-  options = {}
-) {
-  const colCount = columnConfig.length;
-  const headerCells = new Array(colCount);
-  for (let i = 0; i < colCount; i++) {
-    headerCells[i] = serializeCell(columnConfig[i].header, delimiter, options);
-  }
-  const header = headerCells.join(delimiter);
+function buildTabularPlan(columnConfig, mode, delimiter, spreadsheetSafe) {
+  /** @type {import('./output/tabular').TopColumnGroup[]} */
+  const topGroups = [];
+  /** @type {CompiledColumn[]} */
+  const csqSimple = [];
+  /** @type {CompiledColumn[]} */
+  const csqFormatted = [];
+  /** @type {CompiledColumn[]} */
+  const csqOther = [];
+  /** @type {CompiledColumn[]} */
+  const csqAll = [];
+  /** @type {CompiledColumn | null} */
+  let slot0Csq = null;
+  let slotCount = 0;
 
-  if (!Array.isArray(annotationData) || annotationData.length === 0) {
-    return { header, data: '', rowCount: 0 };
-  }
-
-  const { topColumns, consequenceColumns } = partitionColumns(columnConfig);
-  const dataLines = [];
-  const rowCells = new Array(colCount);
-
-  for (let a = 0; a < annotationData.length; a++) {
-    const annotation = annotationData[a];
-    for (let i = 0; i < topColumns.length; i++) {
-      const { index, config } = topColumns[i];
-      rowCells[index] = serializeCell(extractField(annotation, config), delimiter, options);
-    }
-
-    const consequences = annotation.transcript_consequences;
-    if (Array.isArray(consequences) && consequences.length > 0) {
-      for (let c = 0; c < consequences.length; c++) {
-        const consequence = consequences[c];
-        for (let i = 0; i < consequenceColumns.length; i++) {
-          const { index, config } = consequenceColumns[i];
-          rowCells[index] = serializeCell(
-            extractField(consequence, config, annotation),
-            delimiter,
-            options
-          );
-        }
-        dataLines.push(rowCells.join(delimiter));
+  let idx = 0;
+  while (idx < columnConfig.length) {
+    if (!columnConfig[idx].isConsequenceLevel) {
+      /** @type {CompiledColumn[]} */
+      const groupCols = [];
+      while (idx < columnConfig.length && !columnConfig[idx].isConsequenceLevel) {
+        groupCols.push(compileColumn(columnConfig[idx], 0, true, mode, delimiter, spreadsheetSafe));
+        idx++;
       }
+      topGroups.push({
+        slotIndex: slotCount++,
+        cols: groupCols,
+        partsBuf: groupCols.length > 1 ? new Array(groupCols.length) : null,
+      });
     } else {
-      for (let i = 0; i < consequenceColumns.length; i++) {
-        const { index, config } = consequenceColumns[i];
-        rowCells[index] = serializeCell(
-          fallbackConsequenceValue(config, annotation),
-          delimiter,
-          options
-        );
-      }
-      dataLines.push(rowCells.join(delimiter));
+      const slotIndex = slotCount++;
+      const compiled = compileColumn(
+        columnConfig[idx],
+        slotIndex,
+        true,
+        mode,
+        delimiter,
+        spreadsheetSafe
+      );
+      csqAll.push(compiled);
+      if (slotIndex === 0) slot0Csq = compiled;
+      else if (compiled.kind === KIND_SIMPLE) csqSimple.push(compiled);
+      else if (compiled.kind === KIND_SIMPLE_FMT) csqFormatted.push(compiled);
+      else csqOther.push(compiled);
+      idx++;
     }
   }
-
-  return { header, data: dataLines.join('\n'), rowCount: dataLines.length };
+  return { slotCount, topGroups, csqSimple, csqFormatted, csqOther, csqAll, slot0Csq };
 }
+
+const formatAnnotationsToTabular = createAnnotationTabularFormatter({
+  KIND_SIMPLE,
+  KIND_SIMPLE_FMT,
+  buildTabularPlan,
+  extractCompiled,
+  readSimpleField,
+  countFlattenedRows,
+});
 
 module.exports = {
   extractField,
